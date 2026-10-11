@@ -11,13 +11,19 @@ class ABoid : public AActor
     GENERATED_BODY()
 
     public:
-    
     ABoid();
 
-    void Tick(float DeltaTime);
+    void Tick(float DeltaTime) override;
     
-    void BeginPlay();
+    void BeginPlay() override;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TObjectPtr<UStaticMeshComponent> MeshComponent;
+    
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float VMin = 50.f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float vMax = 100.f;
+
+    private:
 };

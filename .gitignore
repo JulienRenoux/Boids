@@ -4,3 +4,5 @@ Saved/
 Intermediate/
 DerivedDataCache/
 BoidsUnreal.code-workspace
+compile_commands.json
+.clangd
