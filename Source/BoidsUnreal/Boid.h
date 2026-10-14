@@ -21,9 +21,9 @@ class ABoid : public AActor
     TObjectPtr<UStaticMeshComponent> MeshComponent;
     
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float VMin = 50.f;
+    float VMin = 500.f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float vMax = 100.f;
+    float vMax = 1000.f;
 
     private:
 };

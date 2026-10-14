@@ -9,13 +9,19 @@
 
 
 UCLASS(MinimalAPI)
-class UBoidManager : public UWorldSubsystem
+class UBoidManager : public UTickableWorldSubsystem
 {
     GENERATED_BODY()
 
     public:
+    
+    void Initialize(FSubsystemCollectionBase& Collection) override;
+    void Deinitialize() override;
+    void Tick(float DeltaTime) override;
+    TStatId GetStatId() const override;
+
     void AddBoid(TObjectPtr<ABoid>);
-    void  RemoveBoid(TObjectPtr<ABoid>);
+    void RemoveBoid(TObjectPtr<ABoid>);
 
     private:
     void UpdateBoid(TWeakObjectPtr<ABoid> InBoid);
