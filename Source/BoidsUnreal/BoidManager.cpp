@@ -1,4 +1,5 @@
 #include "BoidManager.h"
+#include "Math/Vector.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 
@@ -24,6 +25,7 @@ void UBoidManager::Tick(float DeltaTime)
         + CalculateAlignement(Boid)
         + CalculateCohesion(Boid);
 
+        NewVelocity = NewVelocity.GetClampedToSize(Boid->VMin, Boid->VMax);
         Boid.Get()->SetActorLocation(Boid.Get()->GetActorLocation() + NewVelocity * DeltaTime);
     }
 }
@@ -42,6 +44,7 @@ FVector UBoidManager::CalculateSeparation(TWeakObjectPtr<ABoid> InBoid)
 {
     FVector SeparationVector = FVector::ZeroVector;
     FVector InBoidLocation = InBoid.Get()->GetActorLocation();
+    int32 N = 0;
     for(TWeakObjectPtr<ABoid> Neighbor : Boids)
     {
         if(Neighbor == InBoid)
@@ -51,7 +54,13 @@ FVector UBoidManager::CalculateSeparation(TWeakObjectPtr<ABoid> InBoid)
 
         FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
         FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
-        SeparationVector += DistanceToNeighbor / (DistanceToNeighbor.Length() * DistanceToNeighbor.Length());
+        double VectorLenght = DistanceToNeighbor.Length() / 100;
+        if(VectorLenght > 5)
+        {
+            continue;
+        }
+        SeparationVector += DistanceToNeighbor / (VectorLenght * VectorLenght);
+        ++N;
 
     }
     return SeparationVector;
@@ -60,22 +69,37 @@ FVector UBoidManager::CalculateSeparation(TWeakObjectPtr<ABoid> InBoid)
 FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
 {
     FVector AlignementVector = FVector::ZeroVector;
-    if(Boids.Num() == 0)
+    FVector InBoidLocation = InBoid.Get()->GetActorLocation();
+    if(Boids.Num() <= 0)
     {
         return AlignementVector;
     }
-
+    
+    int32 N = 0;
     for(TWeakObjectPtr<ABoid> Neighbor : Boids)
     {
         if(Neighbor == InBoid)
         {
             continue;
         }
+        FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
+        FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
+        double VectorLenght = DistanceToNeighbor.Length() / 100;
+        if(VectorLenght > 5)
+        {
+            continue;
+        }
 
         AlignementVector += Neighbor.Get()->GetVelocity();
+        ++N;
     }
 
-    AlignementVector /= Boids.Num();
+    if(N == 0)
+    {
+        return AlignementVector;
+    }
+
+    AlignementVector /= N;
     AlignementVector -= InBoid.Get()->GetVelocity();
     return AlignementVector;
 }
@@ -83,22 +107,37 @@ FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
 FVector UBoidManager::CalculateCohesion(TWeakObjectPtr<ABoid> InBoid)
 {
     FVector CohesionVector = FVector::ZeroVector;
-    if(Boids.Num() == 0)
+    FVector InBoidLocation = InBoid.Get()->GetActorLocation();
+    if(Boids.Num() <= 0)
     {
         return CohesionVector;
     }
 
+    int32 N = 0;
     for(TWeakObjectPtr<ABoid> Neighbor : Boids)
     {
         if(Neighbor == InBoid)
         {
             continue;
         }
+        FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
+        FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
+        double VectorLenght = DistanceToNeighbor.Length() / 100;
+        if(VectorLenght > 5)
+        {
+            continue;
+        }
 
         CohesionVector += Neighbor.Get()->GetActorLocation();
+        ++N;
     }
 
-    CohesionVector /= Boids.Num();
+    if(N == 0)
+    {
+        return CohesionVector;
+    }
+
+    CohesionVector /= N;
     CohesionVector -= InBoid.Get()->GetActorLocation();
     return CohesionVector;
 }

@@ -23,7 +23,7 @@ class ABoid : public AActor
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float VMin = 500.f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float vMax = 1000.f;
+    float VMax = 1000.f;
 
     private:
 };
