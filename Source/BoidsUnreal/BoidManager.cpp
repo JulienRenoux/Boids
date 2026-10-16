@@ -20,13 +20,16 @@ void UBoidManager::Tick(float DeltaTime)
 
     for(TWeakObjectPtr<ABoid> Boid : Boids)
     {
-        FVector NewVelocity = Boid.Get()->GetVelocity()
+        FVector NewVelocity = Boid.Get()->CustomVelocity
         + CalculateSeparation(Boid)
         + CalculateAlignement(Boid)
         + CalculateCohesion(Boid);
 
+        NewVelocity = NewVelocity.IsNearlyZero() ? Boid.Get()->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * Boid->VMin
+        : NewVelocity;
         NewVelocity = NewVelocity.GetClampedToSize(Boid->VMin, Boid->VMax);
-        Boid.Get()->SetActorLocation(Boid.Get()->GetActorLocation() + NewVelocity * DeltaTime);
+        Boid.Get()->AddActorWorldOffset(NewVelocity * DeltaTime);
+        Boid.Get()->CustomVelocity = NewVelocity;
     }
 }
 
@@ -90,7 +93,7 @@ FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
             continue;
         }
 
-        AlignementVector += Neighbor.Get()->GetVelocity();
+        AlignementVector += Neighbor.Get()->CustomVelocity;
         ++N;
     }
 
@@ -100,7 +103,7 @@ FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
     }
 
     AlignementVector /= N;
-    AlignementVector -= InBoid.Get()->GetVelocity();
+    AlignementVector -= InBoid.Get()->CustomVelocity;
     return AlignementVector;
 }
 

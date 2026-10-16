@@ -25,5 +25,8 @@ class ABoid : public AActor
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float VMax = 1000.f;
 
+    FVector GetCustomVelocity() const { return CustomVelocity; }
+
+    FVector CustomVelocity;
     private:
 };

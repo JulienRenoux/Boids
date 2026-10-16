@@ -1,10 +1,11 @@
 #include "Boid.h"
 #include "BoidManager.h"
 #include "Engine/World.h"
+#include "Math/MathFwd.h"
 
 ABoid::ABoid()
 {
-    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bCanEverTick = false;
     MeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("VisualMesh"));
 }
 
@@ -12,8 +13,10 @@ void ABoid::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    SetActorLocation(GetActorLocation() + GetActorForwardVector() * VMin * DeltaTime);
-    SetActorTickEnabled(false);
+    //FVector Velocity = GetVelocity().IsNearlyZero() ? GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector)
+    //    : GetVelocity();
+    //SetActorLocation(GetActorLocation() + Velocity.GetSafeNormal() * VMin * DeltaTime);
+    //SetActorTickEnabled(false);
 }
 
 void ABoid::BeginPlay()
