@@ -1,12 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Boid.h"
 
 #include "BoidManager.generated.h"
 
-
+class ABoidsWorld;
 
 UCLASS(MinimalAPI)
 class UBoidManager : public UTickableWorldSubsystem
@@ -26,11 +27,18 @@ class UBoidManager : public UTickableWorldSubsystem
     private:
     void UpdateBoid(TWeakObjectPtr<ABoid> InBoid);
 
-    FVector CalculateSeparation(TWeakObjectPtr<ABoid> InBoid);
+    FVector CalculateSeparation(ABoid* InBoid);
 
-    FVector CalculateAlignement(TWeakObjectPtr<ABoid> InBoid);
+    FVector CalculateAlignement(ABoid* InBoid);
 
-    FVector CalculateCohesion(TWeakObjectPtr<ABoid> InBoid);
+    FVector CalculateCohesion(ABoid* InBoid);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
+
+    private:
+
+    float VMin = 0.f;
+    float VMax = 0.f;
+
+    TObjectPtr<ABoidsWorld> WorldBoundaries;
 };

@@ -7,6 +7,7 @@ ABoid::ABoid()
 {
     PrimaryActorTick.bCanEverTick = false;
     MeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("VisualMesh"));
+    SetRootComponent(MeshComponent);
 }
 
 void ABoid::Tick(float DeltaTime)

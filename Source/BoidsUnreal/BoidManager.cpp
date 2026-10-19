@@ -1,5 +1,8 @@
+#include "BoidsWorld.h"
 #include "BoidManager.h"
+#include "BoidsSettings.h"
 #include "Math/Vector.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 
@@ -7,6 +10,17 @@
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
     Super::Initialize(Collection);
+    if(GetWorld())
+    {
+        UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
+        if(Settings)
+        {
+            VMin = Settings->VMin;
+            VMax = Settings->VMax;
+    
+            WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
+        }
+    }
 }
 
 void UBoidManager::Deinitialize()
@@ -18,18 +32,27 @@ void UBoidManager::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    for(TWeakObjectPtr<ABoid> Boid : Boids)
+    for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
     {
-        FVector NewVelocity = Boid.Get()->CustomVelocity
+        ABoid* Boid = WeakBoid.Get();
+        if(!Boid)
+        {
+            return;
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
         + CalculateSeparation(Boid)
         + CalculateAlignement(Boid)
         + CalculateCohesion(Boid);
 
-        NewVelocity = NewVelocity.IsNearlyZero() ? Boid.Get()->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * Boid->VMin
+        NewVelocity = NewVelocity.IsNearlyZero() ? Boid->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * VMin
         : NewVelocity;
-        NewVelocity = NewVelocity.GetClampedToSize(Boid->VMin, Boid->VMax);
-        Boid.Get()->AddActorWorldOffset(NewVelocity * DeltaTime);
-        Boid.Get()->CustomVelocity = NewVelocity;
+        NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
+
+        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
+        Boid->SetActorRotation(NewVelocity.Rotation());
+
+        Boid->CustomVelocity = NewVelocity;
     }
 }
 
@@ -43,11 +66,10 @@ void UBoidManager::AddBoid(TObjectPtr<ABoid> InBoid)
     Boids.Add(MakeWeakObjectPtr(InBoid));
 }
 
-FVector UBoidManager::CalculateSeparation(TWeakObjectPtr<ABoid> InBoid)
+FVector UBoidManager::CalculateSeparation(ABoid* InBoid)
 {
     FVector SeparationVector = FVector::ZeroVector;
-    FVector InBoidLocation = InBoid.Get()->GetActorLocation();
-    int32 N = 0;
+    FVector InBoidLocation = InBoid->GetActorLocation();
     for(TWeakObjectPtr<ABoid> Neighbor : Boids)
     {
         if(Neighbor == InBoid)
@@ -63,21 +85,14 @@ FVector UBoidManager::CalculateSeparation(TWeakObjectPtr<ABoid> InBoid)
             continue;
         }
         SeparationVector += DistanceToNeighbor / (VectorLenght * VectorLenght);
-        ++N;
-
     }
     return SeparationVector;
 }
 
-FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
+FVector UBoidManager::CalculateAlignement(ABoid* InBoid)
 {
     FVector AlignementVector = FVector::ZeroVector;
-    FVector InBoidLocation = InBoid.Get()->GetActorLocation();
-    if(Boids.Num() <= 0)
-    {
-        return AlignementVector;
-    }
-    
+    FVector InBoidLocation = InBoid->GetActorLocation();
     int32 N = 0;
     for(TWeakObjectPtr<ABoid> Neighbor : Boids)
     {
@@ -103,14 +118,14 @@ FVector UBoidManager::CalculateAlignement(TWeakObjectPtr<ABoid> InBoid)
     }
 
     AlignementVector /= N;
-    AlignementVector -= InBoid.Get()->CustomVelocity;
+    AlignementVector -= InBoid->CustomVelocity;
     return AlignementVector;
 }
 
-FVector UBoidManager::CalculateCohesion(TWeakObjectPtr<ABoid> InBoid)
+FVector UBoidManager::CalculateCohesion(ABoid* InBoid)
 {
     FVector CohesionVector = FVector::ZeroVector;
-    FVector InBoidLocation = InBoid.Get()->GetActorLocation();
+    FVector InBoidLocation = InBoid->GetActorLocation();
     if(Boids.Num() <= 0)
     {
         return CohesionVector;
@@ -141,7 +156,7 @@ FVector UBoidManager::CalculateCohesion(TWeakObjectPtr<ABoid> InBoid)
     }
 
     CohesionVector /= N;
-    CohesionVector -= InBoid.Get()->GetActorLocation();
+    CohesionVector -= InBoid->GetActorLocation();
     return CohesionVector;
 }
 
