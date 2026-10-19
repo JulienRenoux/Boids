@@ -40,5 +40,7 @@ class UBoidManager : public UTickableWorldSubsystem
     float VMin = 0.f;
     float VMax = 0.f;
 
+    float NeighbourDistanceCheck = 0.f;
+
     TObjectPtr<ABoidsWorld> WorldBoundaries;
 };

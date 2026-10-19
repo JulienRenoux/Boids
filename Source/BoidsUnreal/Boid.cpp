@@ -1,13 +1,18 @@
 #include "Boid.h"
 #include "BoidManager.h"
+#include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "Math/MathFwd.h"
 
 ABoid::ABoid()
 {
     PrimaryActorTick.bCanEverTick = false;
+
+    RootSceneComponent = CreateDefaultSubobject<USceneComponent>(TEXT("RootSceneComponent"));
+    SetRootComponent(RootSceneComponent);
+
     MeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("VisualMesh"));
-    SetRootComponent(MeshComponent);
+    MeshComponent->SetupAttachment(RootSceneComponent);
 }
 
 void ABoid::Tick(float DeltaTime)

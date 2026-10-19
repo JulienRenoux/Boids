@@ -10,16 +10,21 @@
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
     Super::Initialize(Collection);
-    if(GetWorld())
+    UWorld* World = GetWorld();
+    if (!World || !World->IsGameWorld())
     {
-        UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
-        if(Settings)
-        {
-            VMin = Settings->VMin;
-            VMax = Settings->VMax;
+        return;
+    }
     
-            WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
-        }
+    UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
+    if(Settings)
+    {
+        VMin = Settings->VMin;
+        VMax = Settings->VMax;
+
+        NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
+
+        WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
     }
 }
 
@@ -79,12 +84,12 @@ FVector UBoidManager::CalculateSeparation(ABoid* InBoid)
 
         FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
         FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
-        double VectorLenght = DistanceToNeighbor.Length() / 100;
-        if(VectorLenght > 5)
+        double VectorLenght = DistanceToNeighbor.Length();
+        if(VectorLenght > NeighbourDistanceCheck)
         {
             continue;
         }
-        SeparationVector += DistanceToNeighbor / (VectorLenght * VectorLenght);
+        SeparationVector += DistanceToNeighbor / (VectorLenght * 0.01f * VectorLenght * 0.01f);
     }
     return SeparationVector;
 }
@@ -102,8 +107,8 @@ FVector UBoidManager::CalculateAlignement(ABoid* InBoid)
         }
         FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
         FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
-        double VectorLenght = DistanceToNeighbor.Length() / 100;
-        if(VectorLenght > 5)
+        double VectorLenght = DistanceToNeighbor.Length();
+        if(VectorLenght > NeighbourDistanceCheck)
         {
             continue;
         }
@@ -140,8 +145,8 @@ FVector UBoidManager::CalculateCohesion(ABoid* InBoid)
         }
         FVector NeighborLocation = Neighbor.Get()->GetActorLocation();
         FVector DistanceToNeighbor = InBoidLocation - NeighborLocation;
-        double VectorLenght = DistanceToNeighbor.Length() / 100;
-        if(VectorLenght > 5)
+        double VectorLenght = DistanceToNeighbor.Length();
+        if(VectorLenght > NeighbourDistanceCheck)
         {
             continue;
         }
