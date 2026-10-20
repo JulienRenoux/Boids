@@ -43,4 +43,6 @@ class UBoidManager : public UTickableWorldSubsystem
     float NeighbourDistanceCheck = 0.f;
 
     TObjectPtr<ABoidsWorld> WorldBoundaries;
+
+    float WorldEdgeBuffer = 0.f;
 };

@@ -23,4 +23,7 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TSoftObjectPtr<ABoidsWorld> WorldBoundaries;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float WorldEdgeBuffer = 200.f;
 };

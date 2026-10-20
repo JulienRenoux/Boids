@@ -1,11 +1,44 @@
 #include "BoidsWorld.h"
 #include "BoidManager.h"
 #include "BoidsSettings.h"
+#include "Components/BrushComponent.h"
 #include "Math/Vector.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+namespace
+{
+    static FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point)
+{
+    if (!Box.IsInside(Point))
+    {
+        return Box.GetClosestPointTo(Point);
+    }
 
+    const FVector& Min = Box.Min;
+    const FVector& Max = Box.Max;
+
+    double BestDist = Point.X - Min.X;
+    FVector BestPoint(Min.X, Point.Y, Point.Z);
+
+    auto ConsiderFace = [&](double Dist, const FVector& Candidate)
+    {
+        if (Dist < BestDist)
+        {
+            BestDist = Dist;
+            BestPoint = Candidate;
+        }
+    };
+
+    ConsiderFace(Max.X - Point.X, FVector(Max.X, Point.Y, Point.Z)); // +X
+    ConsiderFace(Point.Y - Min.Y, FVector(Point.X, Min.Y, Point.Z)); // -Y
+    ConsiderFace(Max.Y - Point.Y, FVector(Point.X, Max.Y, Point.Z)); // +Y
+    ConsiderFace(Point.Z - Min.Z, FVector(Point.X, Point.Y, Min.Z)); // -Z
+    ConsiderFace(Max.Z - Point.Z, FVector(Point.X, Point.Y, Max.Z)); // +Z
+
+    return BestPoint;
+}
+}
 
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
@@ -25,6 +58,8 @@ void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
         NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
 
         WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
+
+        WorldEdgeBuffer = Settings->WorldEdgeBuffer;
     }
 }
 
@@ -52,6 +87,23 @@ void UBoidManager::Tick(float DeltaTime)
 
         NewVelocity = NewVelocity.IsNearlyZero() ? Boid->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * VMin
         : NewVelocity;
+        
+        FVector BoidLocation = Boid->GetActorLocation();
+        FVector WorldCenter = WorldBoundaries->GetActorLocation();
+        FBox BoundingBox = WorldBoundaries->GetComponentsBoundingBox();
+        FVector ClosestPoint = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation);
+        //ClosestPoint = BoundingBox.GetClosestPointTo(BoidLocation);
+        //WorldBoundaries->GetBrushComponent()->GetDistanceToCollision(BoidLocation, ClosestPoint);
+        FVector DistanceToWorldEdge = BoidLocation - ClosestPoint;
+        float DistanceToWorldEdgeDistance = DistanceToWorldEdge.Length();
+        if(DistanceToWorldEdgeDistance < WorldEdgeBuffer)
+        {
+            FVector TowardWorldCenter = WorldCenter - BoidLocation;
+            TowardWorldCenter.Normalize();
+            FVector CourseCorrection = TowardWorldCenter * WorldEdgeBuffer / (DistanceToWorldEdgeDistance * 0.01 * DistanceToWorldEdgeDistance * 0.01);
+            NewVelocity += CourseCorrection;
+        }
+
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
         Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
