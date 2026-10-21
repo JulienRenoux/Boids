@@ -26,4 +26,14 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float WorldEdgeBuffer = 200.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float SeparationWeigh = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float AlignmentWeigh = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float CohesionWeigh = 1.f;
+
 };

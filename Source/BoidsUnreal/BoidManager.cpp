@@ -18,6 +18,7 @@ namespace
     const FVector& Min = Box.Min;
     const FVector& Max = Box.Max;
 
+    // -X
     double BestDist = Point.X - Min.X;
     FVector BestPoint(Min.X, Point.Y, Point.Z);
 
@@ -58,8 +59,11 @@ void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
         NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
 
         WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
-
         WorldEdgeBuffer = Settings->WorldEdgeBuffer;
+
+        SeparationWeigh = Settings->SeparationWeigh;
+        AlignmentWeigh = Settings -> AlignmentWeigh;
+        CohesionWeigh = Settings->CohesionWeigh;
     }
 }
 
@@ -79,23 +83,21 @@ void UBoidManager::Tick(float DeltaTime)
         {
             return;
         }
+        FVector BoidLocation = Boid->GetActorLocation();
 
         FVector NewVelocity = Boid->CustomVelocity
-        + CalculateSeparation(Boid)
-        + CalculateAlignement(Boid)
-        + CalculateCohesion(Boid);
+        + SeparationWeigh * CalculateSeparation(Boid)
+        + AlignmentWeigh * CalculateAlignement(Boid)
+        + CohesionWeigh * CalculateCohesion(Boid);
 
         NewVelocity = NewVelocity.IsNearlyZero() ? Boid->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * VMin
         : NewVelocity;
         
-        FVector BoidLocation = Boid->GetActorLocation();
         FVector WorldCenter = WorldBoundaries->GetActorLocation();
         FBox BoundingBox = WorldBoundaries->GetComponentsBoundingBox();
-        FVector ClosestPoint = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation);
-        //ClosestPoint = BoundingBox.GetClosestPointTo(BoidLocation);
-        //WorldBoundaries->GetBrushComponent()->GetDistanceToCollision(BoidLocation, ClosestPoint);
-        FVector DistanceToWorldEdge = BoidLocation - ClosestPoint;
-        float DistanceToWorldEdgeDistance = DistanceToWorldEdge.Length();
+        FVector ClosestPointToBoid = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation);
+        FVector BoidDistanceToWorldEdge = BoidLocation - ClosestPointToBoid;
+        float DistanceToWorldEdgeDistance = BoidDistanceToWorldEdge.Length();
         if(DistanceToWorldEdgeDistance < WorldEdgeBuffer)
         {
             FVector TowardWorldCenter = WorldCenter - BoidLocation;
