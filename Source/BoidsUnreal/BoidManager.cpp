@@ -1,5 +1,5 @@
-#include "BoidsWorld.h"
 #include "BoidManager.h"
+#include "BoidsWorld.h"
 #include "BoidsSettings.h"
 #include "Components/BrushComponent.h"
 #include "Math/Vector.h"
@@ -8,9 +8,10 @@
 
 namespace
 {
-    static FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point)
+    static FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside)
 {
-    if (!Box.IsInside(Point))
+    if (bIsInside = Box.IsInside(Point);
+        !bIsInside)
     {
         return Box.GetClosestPointTo(Point);
     }
@@ -49,21 +50,14 @@ void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
     {
         return;
     }
+
+
     
     UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
     if(Settings)
     {
-        VMin = Settings->VMin;
-        VMax = Settings->VMax;
-
-        NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
-
-        WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
-        WorldEdgeBuffer = Settings->WorldEdgeBuffer;
-
-        SeparationWeigh = Settings->SeparationWeigh;
-        AlignmentWeigh = Settings -> AlignmentWeigh;
-        CohesionWeigh = Settings->CohesionWeigh;
+        Settings->OnSaved.AddUObject(this, &UBoidManager::ApplySettings);
+        ApplySettings(Settings);
     }
 }
 
@@ -90,20 +84,39 @@ void UBoidManager::Tick(float DeltaTime)
         + AlignmentWeigh * CalculateAlignement(Boid)
         + CohesionWeigh * CalculateCohesion(Boid);
 
-        NewVelocity = NewVelocity.IsNearlyZero() ? Boid->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector) * VMin
-        : NewVelocity;
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        //Boid->GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector)
+        //FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
         
         FVector WorldCenter = WorldBoundaries->GetActorLocation();
         FBox BoundingBox = WorldBoundaries->GetComponentsBoundingBox();
-        FVector ClosestPointToBoid = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation);
+        bool bIsInside;
+        FVector ClosestPointToBoid = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation, bIsInside);
         FVector BoidDistanceToWorldEdge = BoidLocation - ClosestPointToBoid;
         float DistanceToWorldEdgeDistance = BoidDistanceToWorldEdge.Length();
-        if(DistanceToWorldEdgeDistance < WorldEdgeBuffer)
+        if(DistanceToWorldEdgeDistance < WorldEdgeBuffer || !bIsInside)
         {
             FVector TowardWorldCenter = WorldCenter - BoidLocation;
             TowardWorldCenter.Normalize();
-            FVector CourseCorrection = TowardWorldCenter * WorldEdgeBuffer / (DistanceToWorldEdgeDistance * 0.01 * DistanceToWorldEdgeDistance * 0.01);
-            NewVelocity += CourseCorrection;
+            if(FMath::IsNearlyZero(ReturnToCenterSpreadDeg) == false)
+            {
+                TowardWorldCenter = FMath::VRandCone(TowardWorldCenter, FMath::DegreesToRadians(ReturnToCenterSpreadDeg));
+            }
+            if(bIsInside)
+            {
+                FVector CourseCorrection = TowardWorldCenter * WorldEdgeBuffer / (DistanceToWorldEdgeDistance * 0.01 * DistanceToWorldEdgeDistance * 0.01);
+                NewVelocity += CourseCorrection;
+            }
+            else 
+            {
+                NewVelocity += TowardWorldCenter * VMax;
+            }
         }
 
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
@@ -217,5 +230,26 @@ FVector UBoidManager::CalculateCohesion(ABoid* InBoid)
     CohesionVector /= N;
     CohesionVector -= InBoid->GetActorLocation();
     return CohesionVector;
+}
+
+void UBoidManager::ApplySettings(UBoidsSettings* Settings)
+{
+    if(!Settings)
+    {
+        return;
+    }
+
+    VMin = Settings->VMin;
+    VMax = Settings->VMax;
+
+    NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
+
+    WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
+    WorldEdgeBuffer = Settings->WorldEdgeBuffer;
+    ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
+
+    SeparationWeigh = Settings->SeparationWeigh;
+    AlignmentWeigh = Settings -> AlignmentWeigh;
+    CohesionWeigh = Settings->CohesionWeigh;
 }
 

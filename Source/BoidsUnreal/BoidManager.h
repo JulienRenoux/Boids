@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BoidsUnreal/BoidsSettings.h"
 #include "CoreMinimal.h"
 #include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -45,8 +46,11 @@ class UBoidManager : public UTickableWorldSubsystem
     TObjectPtr<ABoidsWorld> WorldBoundaries;
 
     float WorldEdgeBuffer = 0.f;
+    float ReturnToCenterSpreadDeg = 0.f;
 
     float SeparationWeigh = 1.f;
     float AlignmentWeigh = 1.f;
     float CohesionWeigh = 1.f;
+
+    void ApplySettings(UBoidsSettings* Settings);
 };

@@ -1,9 +1,14 @@
 #pragma once
 
 #include "BoidsWorld.h"
+#include "Delegates/DelegateCombinations.h"
 #include "Engine/DataAsset.h"
 #include "UObject/SoftObjectPtr.h"
 #include "BoidsSettings.generated.h"
+
+class FObjectPostSaveRootContext;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBoidsSettingsSaved, UBoidsSettings*);
 
 UCLASS(MinimalAPI)
 class UBoidsSettings : public UDataAsset
@@ -11,6 +16,9 @@ class UBoidsSettings : public UDataAsset
     GENERATED_BODY()
 
     public:
+    void PostSaveRoot(FObjectPostSaveRootContext Context) override;
+
+    FOnBoidsSettingsSaved OnSaved;
     
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float VMin = 500.f;
@@ -26,6 +34,9 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float WorldEdgeBuffer = 200.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    float ReturnToCenterSpreadDeg = 50.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float SeparationWeigh = 1.f;
