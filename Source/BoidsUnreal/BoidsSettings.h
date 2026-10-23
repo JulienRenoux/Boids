@@ -16,7 +16,7 @@ class UBoidsSettings : public UDataAsset
     GENERATED_BODY()
 
     public:
-    void PostSaveRoot(FObjectPostSaveRootContext Context) override;
+    void PostEditChangeProperty( struct FPropertyChangedEvent& PropertyChangedEvent) override;
 
     FOnBoidsSettingsSaved OnSaved;
     
@@ -39,12 +39,12 @@ class UBoidsSettings : public UDataAsset
     float ReturnToCenterSpreadDeg = 50.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float SeparationWeigh = 1.f;
+    float SeparationWeight = 1.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float AlignmentWeigh = 1.f;
+    float AlignmentWeight = 1.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    float CohesionWeigh = 1.f;
+    float CohesionWeight = 1.f;
 
 };

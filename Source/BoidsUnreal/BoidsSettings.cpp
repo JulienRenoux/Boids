@@ -1,16 +1,8 @@
 #include "BoidsSettings.h"
-//#include "UObject/Object.h"
 #include "UObject/ObjectSaveContext.h"
 
-
-void UBoidsSettings::PostSaveRoot(FObjectPostSaveRootContext Context)
+void UBoidsSettings::PostEditChangeProperty( struct FPropertyChangedEvent& PropertyChangedEvent)
 {
-    Super::PostSaveRoot(Context);
-
-    if(!Context.SaveSucceeded()) //|| Context.IsFromAutoSave() || Context.IsProceduralSave() || Context.IsCooking())
-    {
-        return;
-    }
-
+    Super::PostEditChangeProperty(PropertyChangedEvent);
     OnSaved.Broadcast(this);
 }

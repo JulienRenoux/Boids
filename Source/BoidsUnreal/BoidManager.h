@@ -26,17 +26,9 @@ class UBoidManager : public UTickableWorldSubsystem
     void RemoveBoid(TObjectPtr<ABoid>);
 
     private:
-    void UpdateBoid(TWeakObjectPtr<ABoid> InBoid);
-
-    FVector CalculateSeparation(ABoid* InBoid);
-
-    FVector CalculateAlignement(ABoid* InBoid);
-
-    FVector CalculateCohesion(ABoid* InBoid);
+    FVector ApplyWorldBoundaries(ABoid* InBoid);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
-
-    private:
 
     float VMin = 0.f;
     float VMax = 0.f;
@@ -48,9 +40,9 @@ class UBoidManager : public UTickableWorldSubsystem
     float WorldEdgeBuffer = 0.f;
     float ReturnToCenterSpreadDeg = 0.f;
 
-    float SeparationWeigh = 1.f;
-    float AlignmentWeigh = 1.f;
-    float CohesionWeigh = 1.f;
+    float SeparationWeight = 1.f;
+    float AlignmentWeight = 1.f;
+    float CohesionWeight = 1.f;
 
     void ApplySettings(UBoidsSettings* Settings);
 };
