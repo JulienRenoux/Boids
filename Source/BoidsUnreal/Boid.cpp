@@ -36,3 +36,13 @@ void ABoid::BeginPlay()
     }
 }
 
+void ABoid::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    UBoidManager* BoidManager = UWorld::GetSubsystem<UBoidManager>(GetWorld());
+    if(BoidManager)
+    {
+        BoidManager->RemoveBoid(this);
+    }
+    Super::EndPlay(EndPlayReason);
+}
+

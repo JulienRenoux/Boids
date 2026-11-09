@@ -13,18 +13,7 @@ class ABoidsWorld : public AVolume
 public:
     ABoidsWorld();
 
-    virtual void OnConstruction(const FTransform& Transform) override;
-
 protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
     TObjectPtr<UStaticMeshComponent> VisualMesh;
-
-    UPROPERTY(EditAnywhere, BlueprintReadOnly)
-    TObjectPtr<UStaticMesh> CustomMesh;
-
-    UPROPERTY(EditAnywhere, BlueprintReadOnly)
-    TObjectPtr<UMaterialInterface> CustomMaterial;
-
-    UPROPERTY(EditAnywhere, BlueprintReadOnly)
-    bool bVisibleInGame = true;
 };

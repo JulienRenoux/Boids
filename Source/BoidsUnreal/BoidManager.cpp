@@ -2,46 +2,14 @@
 #include "BoidsWorld.h"
 #include "BoidsSettings.h"
 #include "Components/BrushComponent.h"
+#include "Engine/World.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-namespace
-{
-    static FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside)
-    {
-        if (bIsInside = Box.IsInside(Point);
-            !bIsInside)
-        {
-            return Box.GetClosestPointTo(Point);
-        }
-
-        const FVector& Min = Box.Min;
-        const FVector& Max = Box.Max;
-
-        // -X
-        double BestDist = Point.X - Min.X;
-        FVector BestPoint(Min.X, Point.Y, Point.Z);
-
-        auto ConsiderFace = [&](double Dist, const FVector& Candidate)
-        {
-            if (Dist < BestDist)
-            {
-                BestDist = Dist;
-                BestPoint = Candidate;
-            }
-        };
-
-        ConsiderFace(Max.X - Point.X, FVector(Max.X, Point.Y, Point.Z)); // +X
-        ConsiderFace(Point.Y - Min.Y, FVector(Point.X, Min.Y, Point.Z)); // -Y
-        ConsiderFace(Max.Y - Point.Y, FVector(Point.X, Max.Y, Point.Z)); // +Y
-        ConsiderFace(Point.Z - Min.Z, FVector(Point.X, Point.Y, Min.Z)); // -Z
-        ConsiderFace(Max.Z - Point.Z, FVector(Point.X, Point.Y, Max.Z)); // +Z
-
-        return BestPoint;
-    }
-}
+DECLARE_STATS_GROUP(TEXT("BoidsStats"), STATGROUP_Boids, STATCAT_Advanced);
+DECLARE_CYCLE_STAT(TEXT("BoidManagerTick"), STAT_BoidManagerTick, STATGROUP_Boids);
 
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
@@ -51,13 +19,17 @@ void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
     {
         return;
     }
+}
 
+void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
+{
     UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
     if(Settings)
     {
         Settings->OnSaved.AddUObject(this, &UBoidManager::ApplySettings);
         ApplySettings(Settings);
     }
+    Super::OnWorldBeginPlay(InWorld);
 }
 
 void UBoidManager::Deinitialize()
@@ -67,6 +39,8 @@ void UBoidManager::Deinitialize()
 
 void UBoidManager::Tick(float DeltaTime)
 {
+    SCOPE_CYCLE_COUNTER(STAT_BoidManagerTick);
+
     Super::Tick(DeltaTime);
 
     for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
@@ -146,6 +120,12 @@ void UBoidManager::AddBoid(TObjectPtr<ABoid> InBoid)
     Boids.Add(MakeWeakObjectPtr(InBoid));
 }
 
+void UBoidManager::RemoveBoid(TObjectPtr<ABoid> InBoid)
+{
+    Boids.Remove(InBoid);
+}
+
+
 FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
 {
     FVector CourseCorrection = FVector::ZeroVector;
@@ -179,6 +159,39 @@ FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
     return CourseCorrection;
 }
 
+FVector UBoidManager::GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside)
+{
+    if (bIsInside = Box.IsInside(Point);
+        !bIsInside)
+    {
+        return Box.GetClosestPointTo(Point);
+    }
+
+    const FVector& Min = Box.Min;
+    const FVector& Max = Box.Max;
+
+    // -X
+    double BestDist = Point.X - Min.X;
+    FVector BestPoint(Min.X, Point.Y, Point.Z);
+
+    auto ConsiderFace = [&](double Dist, const FVector& Candidate)
+    {
+        if (Dist < BestDist)
+        {
+            BestDist = Dist;
+            BestPoint = Candidate;
+        }
+    };
+
+    ConsiderFace(Max.X - Point.X, FVector(Max.X, Point.Y, Point.Z)); // +X
+    ConsiderFace(Point.Y - Min.Y, FVector(Point.X, Min.Y, Point.Z)); // -Y
+    ConsiderFace(Max.Y - Point.Y, FVector(Point.X, Max.Y, Point.Z)); // +Y
+    ConsiderFace(Point.Z - Min.Z, FVector(Point.X, Point.Y, Min.Z)); // -Z
+    ConsiderFace(Max.Z - Point.Z, FVector(Point.X, Point.Y, Max.Z)); // +Z
+
+    return BestPoint;
+}
+
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 {
     if(!Settings)
@@ -196,7 +209,23 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
 
     SeparationWeight = Settings->SeparationWeight;
-    AlignmentWeight = Settings -> AlignmentWeight;
+    AlignmentWeight = Settings-> AlignmentWeight;
     CohesionWeight = Settings->CohesionWeight;
-}
 
+    BoidsToSpawn = Settings->BoidsToSpawn;
+    BoidClassToSpawn = Settings->BoidClassToSpawn;
+
+    int32 BoidsAlive = Boids.Num();
+    while(BoidsToSpawn > BoidsAlive)
+    {
+        FVector RandomPosition = FMath::RandPointInBox(WorldBoundaries->GetBrushComponent()->Bounds.GetBox());
+        GetWorld()->SpawnActor<AActor>(BoidClassToSpawn, RandomPosition, FRotator::ZeroRotator, FActorSpawnParameters());
+        ++BoidsAlive;
+    }
+
+    while(BoidsToSpawn < BoidsAlive)
+    {
+        GetWorld()->DestroyActor(Boids[BoidsAlive - 1].Get());
+        --BoidsAlive;
+    }
+}

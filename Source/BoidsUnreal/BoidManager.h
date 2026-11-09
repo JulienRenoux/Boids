@@ -18,8 +18,9 @@ class UBoidManager : public UTickableWorldSubsystem
     public:
     
     void Initialize(FSubsystemCollectionBase& Collection) override;
-    void Deinitialize() override;
+    void OnWorldBeginPlay(UWorld& InWorld) override;
     void Tick(float DeltaTime) override;
+    void Deinitialize() override;
     TStatId GetStatId() const override;
 
     void AddBoid(TObjectPtr<ABoid>);
@@ -27,6 +28,7 @@ class UBoidManager : public UTickableWorldSubsystem
 
     private:
     FVector ApplyWorldBoundaries(ABoid* InBoid);
+    FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
 
@@ -43,6 +45,9 @@ class UBoidManager : public UTickableWorldSubsystem
     float SeparationWeight = 1.f;
     float AlignmentWeight = 1.f;
     float CohesionWeight = 1.f;
+
+    int BoidsToSpawn = 50;
+    TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
     void ApplySettings(UBoidsSettings* Settings);
 };

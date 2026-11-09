@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Boid.h"
 #include "BoidsWorld.h"
 #include "Delegates/DelegateCombinations.h"
 #include "Engine/DataAsset.h"
@@ -46,5 +47,11 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     float CohesionWeight = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    int BoidsToSpawn = 50;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
 };

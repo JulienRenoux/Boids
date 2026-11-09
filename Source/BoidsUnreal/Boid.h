@@ -16,6 +16,7 @@ class ABoid : public AActor
     void Tick(float DeltaTime) override;
     
     void BeginPlay() override;
+    void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
     USceneComponent* RootSceneComponent;
