@@ -13,8 +13,6 @@ class ABoid : public AActor
     public:
     ABoid();
 
-    void Tick(float DeltaTime) override;
-    
     void BeginPlay() override;
     void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 

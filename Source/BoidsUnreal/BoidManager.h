@@ -49,5 +49,7 @@ class UBoidManager : public UTickableWorldSubsystem
     int BoidsToSpawn = 50;
     TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
+    bool bIsParallel = false;
+
     void ApplySettings(UBoidsSettings* Settings);
 };

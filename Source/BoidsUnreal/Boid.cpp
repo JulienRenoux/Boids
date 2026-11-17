@@ -6,23 +6,11 @@
 
 ABoid::ABoid()
 {
-    PrimaryActorTick.bCanEverTick = false;
-
     RootSceneComponent = CreateDefaultSubobject<USceneComponent>(TEXT("RootSceneComponent"));
     SetRootComponent(RootSceneComponent);
 
     MeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("VisualMesh"));
     MeshComponent->SetupAttachment(RootSceneComponent);
-}
-
-void ABoid::Tick(float DeltaTime)
-{
-    Super::Tick(DeltaTime);
-
-    //FVector Velocity = GetVelocity().IsNearlyZero() ? GetActorForwardVector().RotateAngleAxis(FMath::FRandRange(0.f, 360.f), FVector::UpVector)
-    //    : GetVelocity();
-    //SetActorLocation(GetActorLocation() + Velocity.GetSafeNormal() * VMin * DeltaTime);
-    //SetActorTickEnabled(false);
 }
 
 void ABoid::BeginPlay()

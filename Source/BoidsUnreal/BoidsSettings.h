@@ -54,4 +54,6 @@ class UBoidsSettings : public UDataAsset
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    bool bIsParallel = false;
 };
