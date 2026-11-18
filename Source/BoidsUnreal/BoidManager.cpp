@@ -49,151 +49,11 @@ void UBoidManager::Tick(float DeltaTime)
 
     if(bIsParallel)
     {
-        TArray<FVector> NewVelocities;
-        NewVelocities.SetNumZeroed(Boids.Num());
-        ParallelFor(Boids.Num(), [&](int32 Idx)
-        {
-            TWeakObjectPtr<ABoid> WeakBoid = Boids[Idx];
-
-            ABoid* Boid = WeakBoid.Get();
-            if(!Boid)
-            {
-                return;
-            }
-
-            FVector BoidLocation = Boid->GetActorLocation();
-            FVector SeparationVector = FVector::ZeroVector;
-            FVector AlignmentVector = FVector::ZeroVector;
-            FVector CohesionVector = FVector::ZeroVector;
-            int32 n = 0;
-            for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
-            {
-                // self check
-                ABoid* Neighbour = WeakNeighbour.Get();
-                if(!Neighbour || Boid == Neighbour)
-                {
-                    continue;
-                }
-
-                // distance check
-                FVector NeighborLocation = Neighbour->GetActorLocation();
-                FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-                double VectorLenght = DistanceToNeighbor.Length();
-                if(VectorLenght > NeighbourDistanceCheck)
-                {
-                    continue;
-                }
-
-                SeparationVector += DistanceToNeighbor / (VectorLenght * 0.01f * VectorLenght * 0.01f);
-                AlignmentVector += Neighbour->CustomVelocity;
-                CohesionVector += Neighbour->GetActorLocation();
-                ++n;
-            }
-
-            if(n > 0)
-            {
-                AlignmentVector /= n;
-                AlignmentVector -= Boid->CustomVelocity;
-                CohesionVector /= n;
-                CohesionVector -= Boid->GetActorLocation();
-            }
-
-            FVector NewVelocity = Boid->CustomVelocity
-            + SeparationWeight * SeparationVector
-            + AlignmentWeight * AlignmentVector
-            + CohesionWeight * CohesionVector;
-
-            //Random initial Boid velocity
-            if(NewVelocity.IsNearlyZero())
-            {
-                FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-                NewVelocity = RandomDirection * VMin;
-            }
-
-            NewVelocity += ApplyWorldBoundaries(Boid);
-            NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
-
-            NewVelocities[Idx] = NewVelocity;
-        });
-
-        for(int i = 0; i < NewVelocities.Num(); ++i)
-        {
-            if(ABoid* Boid = Boids[i].Get();
-            Boid)
-            {
-                FVector V = NewVelocities[i];
-                Boid->AddActorWorldOffset(V * DeltaTime);
-                Boid->SetActorRotation(V.Rotation());
-                Boid->CustomVelocity = V;
-            }
-        }
+        ParallelWork(DeltaTime);
     }
     else
     {
-        for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
-        {
-            ABoid* Boid = WeakBoid.Get();
-            if(!Boid)
-            {
-                return;
-            }
-
-            FVector BoidLocation = Boid->GetActorLocation();
-            FVector SeparationVector = FVector::ZeroVector;
-            FVector AlignmentVector = FVector::ZeroVector;
-            FVector CohesionVector = FVector::ZeroVector;
-            int32 n = 0;
-            for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
-            {
-                // self check
-                ABoid* Neighbour = WeakNeighbour.Get();
-                if(!Neighbour || Boid == Neighbour)
-                {
-                    continue;
-                }
-
-                // distance check
-                FVector NeighborLocation = Neighbour->GetActorLocation();
-                FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-                double VectorLenght = DistanceToNeighbor.Length();
-                if(VectorLenght > NeighbourDistanceCheck)
-                {
-                    continue;
-                }
-
-                SeparationVector += DistanceToNeighbor / (VectorLenght * 0.01f * VectorLenght * 0.01f);
-                AlignmentVector += Neighbour->CustomVelocity;
-                CohesionVector += Neighbour->GetActorLocation();
-                ++n;
-            }
-
-            if(n > 0)
-            {
-                AlignmentVector /= n;
-                AlignmentVector -= Boid->CustomVelocity;
-                CohesionVector /= n;
-                CohesionVector -= Boid->GetActorLocation();
-            }
-
-            FVector NewVelocity = Boid->CustomVelocity
-            + SeparationWeight * SeparationVector
-            + AlignmentWeight * AlignmentVector
-            + CohesionWeight * CohesionVector;
-
-            //Random initial Boid velocity
-            if(NewVelocity.IsNearlyZero())
-            {
-                FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-                NewVelocity = RandomDirection * VMin;
-            }
-
-            NewVelocity += ApplyWorldBoundaries(Boid);
-            NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
-
-            Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
-            Boid->SetActorRotation(NewVelocity.Rotation());
-            Boid->CustomVelocity = NewVelocity;
-        }
+        SequentialWork(DeltaTime);
     }
 }
 
@@ -224,8 +84,8 @@ FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
     FVector ClosestPointToBoid = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation, bIsInside);
 
     FVector BoidDistanceToWorldEdge = BoidLocation - ClosestPointToBoid;
-    float DistanceToWorldEdgeDistance = BoidDistanceToWorldEdge.Length();
-    if(DistanceToWorldEdgeDistance < WorldEdgeBuffer || !bIsInside)
+    float DistanceToWorldEdgeDistance = BoidDistanceToWorldEdge.SquaredLength();
+    if(DistanceToWorldEdgeDistance < SqrWorldEdgeBuffer || !bIsInside)
     {
         FVector TowardWorldCenter = WorldCenter - BoidLocation;
         TowardWorldCenter.Normalize();
@@ -235,7 +95,7 @@ FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
         }
         if(bIsInside)
         {
-            CourseCorrection = TowardWorldCenter * WorldEdgeBuffer / (DistanceToWorldEdgeDistance * 0.01 * DistanceToWorldEdgeDistance * 0.01);
+            CourseCorrection = TowardWorldCenter * SqrWorldEdgeBuffer / DistanceToWorldEdgeDistance;
         }
         else 
         {
@@ -279,6 +139,157 @@ FVector UBoidManager::GetClosestPointOnBoxSurface(const FBox& Box, const FVector
     return BestPoint;
 }
 
+void UBoidManager::ParallelWork(float DeltaTime)
+{
+    TArray<FVector> NewVelocities;
+    NewVelocities.SetNumUninitialized(Boids.Num());
+    ParallelFor(Boids.Num(), [&](int32 Idx)
+    {
+        TWeakObjectPtr<ABoid> WeakBoid = Boids[Idx];
+
+        ABoid* Boid = WeakBoid.Get();
+        if(!Boid)
+        {
+            NewVelocities[Idx] = FVector::ZeroVector;
+            return;
+        }
+
+        FVector BoidLocation = Boid->GetActorLocation();
+        FVector SeparationVector = FVector::ZeroVector;
+        FVector AlignmentVector = FVector::ZeroVector;
+        FVector CohesionVector = FVector::ZeroVector;
+        int32 n = 0;
+        for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
+        {
+            // self check
+            ABoid* Neighbour = WeakNeighbour.Get();
+            if(!Neighbour || Boid == Neighbour)
+            {
+                continue;
+            }
+
+            // distance check
+            FVector NeighborLocation = Neighbour->GetActorLocation();
+            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            double VectorLenght = DistanceToNeighbor.SquaredLength();
+            if(VectorLenght > SqrNeighbourDistanceCheck)
+            {
+                continue;
+            }
+
+            SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
+            AlignmentVector += Neighbour->CustomVelocity;
+            CohesionVector += Neighbour->GetActorLocation();
+            ++n;
+        }
+
+        if(n > 0)
+        {
+            AlignmentVector /= n;
+            AlignmentVector -= Boid->CustomVelocity;
+            CohesionVector /= n;
+            CohesionVector -= Boid->GetActorLocation();
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
+        + SeparationWeight * SeparationVector
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
+
+        NewVelocities[Idx] = NewVelocity;
+    });
+
+    for(int i = 0; i < NewVelocities.Num(); ++i)
+    {
+        if(ABoid* Boid = Boids[i].Get();
+        Boid)
+        {
+            FVector V = NewVelocities[i];
+            Boid->AddActorWorldOffset(V * DeltaTime);
+            Boid->SetActorRotation(V.Rotation());
+            Boid->CustomVelocity = V;
+        }
+    }
+}
+
+void UBoidManager::SequentialWork(float DeltaTime)
+{
+    for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
+    {
+        ABoid* Boid = WeakBoid.Get();
+        if(!Boid)
+        {
+            return;
+        }
+
+        FVector BoidLocation = Boid->GetActorLocation();
+        FVector SeparationVector = FVector::ZeroVector;
+        FVector AlignmentVector = FVector::ZeroVector;
+        FVector CohesionVector = FVector::ZeroVector;
+        int32 n = 0;
+        for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
+        {
+            // self check
+            ABoid* Neighbour = WeakNeighbour.Get();
+            if(!Neighbour || Boid == Neighbour)
+            {
+                continue;
+            }
+
+            // distance check
+            FVector NeighborLocation = Neighbour->GetActorLocation();
+            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            double VectorLenght = DistanceToNeighbor.SquaredLength();
+            if(VectorLenght > SqrNeighbourDistanceCheck)
+            {
+                continue;
+            }
+
+            SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
+            AlignmentVector += Neighbour->CustomVelocity;
+            CohesionVector += Neighbour->GetActorLocation();
+            ++n;
+        }
+
+        if(n > 0)
+        {
+            AlignmentVector /= n;
+            AlignmentVector -= Boid->CustomVelocity;
+            CohesionVector /= n;
+            CohesionVector -= Boid->GetActorLocation();
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
+        + SeparationWeight * SeparationVector
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
+
+        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
+        Boid->SetActorRotation(NewVelocity.Rotation());
+        Boid->CustomVelocity = NewVelocity;
+    }
+}
+
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 {
     if(!Settings)
@@ -289,10 +300,11 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     VMin = Settings->VMin;
     VMax = Settings->VMax;
 
-    NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
+    // Squared distance is cheaper than distance
+    SqrNeighbourDistanceCheck = Settings->NeighbourDistanceCheck * Settings->NeighbourDistanceCheck;
 
     WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
-    WorldEdgeBuffer = Settings->WorldEdgeBuffer;
+    SqrWorldEdgeBuffer = Settings->WorldEdgeBuffer * Settings->WorldEdgeBuffer;
     ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
 
     SeparationWeight = Settings->SeparationWeight;

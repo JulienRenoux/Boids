@@ -30,16 +30,20 @@ class UBoidManager : public UTickableWorldSubsystem
     FVector ApplyWorldBoundaries(ABoid* InBoid);
     FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
 
+    void ParallelWork(float DeltaTime);
+    void SequentialWork(float DeltaTime);
+
     TArray<TWeakObjectPtr<ABoid>>Boids;
 
+    // Settings
     float VMin = 0.f;
     float VMax = 0.f;
 
-    float NeighbourDistanceCheck = 0.f;
+    float SqrNeighbourDistanceCheck = 0.f;
 
     TObjectPtr<ABoidsWorld> WorldBoundaries;
 
-    float WorldEdgeBuffer = 0.f;
+    float SqrWorldEdgeBuffer = 0.f;
     float ReturnToCenterSpreadDeg = 0.f;
 
     float SeparationWeight = 1.f;
