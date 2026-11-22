@@ -145,6 +145,7 @@ void UBoidManager::ParallelWork(float DeltaTime)
     NewVelocities.SetNumUninitialized(Boids.Num());
     ParallelFor(Boids.Num(), [&](int32 Idx)
     {
+        // flatten 2D loop using i = idx / Boids.Num() and y  = idx % Boids.Num()
         TWeakObjectPtr<ABoid> WeakBoid = Boids[Idx];
 
         ABoid* Boid = WeakBoid.Get();
@@ -177,12 +178,14 @@ void UBoidManager::ParallelWork(float DeltaTime)
                 continue;
             }
 
+            // store these in accumulators
             SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
             AlignmentVector += Neighbour->CustomVelocity;
             CohesionVector += Neighbour->GetActorLocation();
             ++n;
         }
 
+        // process accs once parallelFor is done, using another parallelFor : not sure -> small arrays
         if(n > 0)
         {
             AlignmentVector /= n;
@@ -206,9 +209,11 @@ void UBoidManager::ParallelWork(float DeltaTime)
         NewVelocity += ApplyWorldBoundaries(Boid);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
+        // store in final result array
         NewVelocities[Idx] = NewVelocity;
     });
 
+    // can't use parallelFor -> GameThread functions
     for(int i = 0; i < NewVelocities.Num(); ++i)
     {
         if(ABoid* Boid = Boids[i].Get();
