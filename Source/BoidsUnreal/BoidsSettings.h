@@ -11,6 +11,14 @@ class FObjectPostSaveRootContext;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBoidsSettingsSaved, UBoidsSettings*);
 
+UENUM(BlueprintType)
+enum class EBoidsWorkMode : uint8
+{
+    Sequential   UMETA(DisplayName = "Sequential"),
+    Parallel     UMETA(DisplayName = "Parallel"),
+    ParallelFlat UMETA(DisplayName = "ParallelFlat")
+};
+
 UCLASS(MinimalAPI)
 class UBoidsSettings : public UDataAsset
 {
@@ -55,5 +63,5 @@ class UBoidsSettings : public UDataAsset
     TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
-    bool bIsParallel = false;
+    EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
 };

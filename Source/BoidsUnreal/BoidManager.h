@@ -31,6 +31,7 @@ class UBoidManager : public UTickableWorldSubsystem
     FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
 
     void ParallelWork(float DeltaTime);
+    void ParallelWorkFlat(float DeltaTime);
     void SequentialWork(float DeltaTime);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
@@ -53,7 +54,7 @@ class UBoidManager : public UTickableWorldSubsystem
     int BoidsToSpawn = 50;
     TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
-    bool bIsParallel = false;
+    EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
 
     void ApplySettings(UBoidsSettings* Settings);
 };

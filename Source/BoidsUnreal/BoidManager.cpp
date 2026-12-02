@@ -47,13 +47,18 @@ void UBoidManager::Tick(float DeltaTime)
 
     Super::Tick(DeltaTime);
 
-    if(bIsParallel)
+    switch(WorkMode)
     {
-        ParallelWork(DeltaTime);
-    }
-    else
-    {
-        SequentialWork(DeltaTime);
+        case EBoidsWorkMode::Parallel:
+            ParallelWork(DeltaTime);
+            break;
+        case EBoidsWorkMode::ParallelFlat:
+            ParallelWorkFlat(DeltaTime);
+            break;
+        case EBoidsWorkMode::Sequential:
+        default:
+            SequentialWork(DeltaTime);
+            break;
     }
 }
 
@@ -227,6 +232,151 @@ void UBoidManager::ParallelWork(float DeltaTime)
     }
 }
 
+namespace
+{
+    // Accumulated flocking forces for a single boid.
+    struct FBoidAccumulator
+    {
+        FVector Separation = FVector::ZeroVector;
+        FVector Alignment = FVector::ZeroVector;
+        FVector Cohesion = FVector::ZeroVector;
+        int32 Count = 0;
+    };
+
+    // Task-local workspace: every parallel task owns its own per-boid
+    // accumulators, so the flat pair loop needs no locks or atomics.
+    struct FBoidPartialSums
+    {
+        TArray<FBoidAccumulator> Sums;
+
+        explicit FBoidPartialSums(int32 Num)
+        {
+            Sums.SetNum(Num);
+        }
+    };
+}
+
+void UBoidManager::ParallelWorkFlat(float DeltaTime)
+{
+    const int32 Num = Boids.Num();
+    if(Num == 0)
+    {
+        return;
+    }
+
+    // Flatten the (boid, neighbour) nested loop into a single 1D index space
+    TArray<FBoidPartialSums> Contexts;
+    ParallelForWithTaskContext(TEXT("BoidsFlat"), Contexts, Num * Num,
+        [Num](int32 /*ContextIndex*/, int32 /*NumContexts*/)
+        {
+            return FBoidPartialSums(Num);
+        },
+        [&](FBoidPartialSums& Ctx, int32 Idx)
+        {
+            const int32 i = Idx / Num;
+            const int32 j = Idx % Num;
+
+            ABoid* Boid = Boids[i].Get();
+            ABoid* Neighbour = Boids[j].Get();
+            // self check
+            if(!Boid || !Neighbour || Boid == Neighbour)
+            {
+                return;
+            }
+
+            // distance check
+            FVector BoidLocation = Boid->GetActorLocation();
+            FVector NeighborLocation = Neighbour->GetActorLocation();
+            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            double VectorLength = DistanceToNeighbor.SquaredLength();
+            if(VectorLength > SqrNeighbourDistanceCheck)
+            {
+                return;
+            }
+
+            // store this pair's contribution in the task-local accumulator
+            FBoidAccumulator& Sum = Ctx.Sums[i];
+            Sum.Separation += DistanceToNeighbor / (VectorLength * 0.0001f);
+            Sum.Alignment += Neighbour->CustomVelocity;
+            Sum.Cohesion += NeighborLocation;
+            ++Sum.Count;
+        });
+
+    // Merge the task-local accumulators
+    TArray<FBoidAccumulator> Sums;
+    Sums.SetNum(Num);
+
+    for(const FBoidPartialSums& Ctx : Contexts)
+    {
+        for(int32 i = 0; i < Num; ++i)
+        {
+            const FBoidAccumulator& Partial = Ctx.Sums[i];
+            FBoidAccumulator& Sum = Sums[i];
+            Sum.Separation += Partial.Separation;
+            Sum.Alignment += Partial.Alignment;
+            Sum.Cohesion += Partial.Cohesion;
+            Sum.Count += Partial.Count;
+        }
+    }
+
+    // Finish the per-boid computation. This cannot be done inside the flat loop
+    // because the normalization, weights and boundary push are per boid, not per
+    // pair.
+    TArray<FVector> NewVelocities;
+    NewVelocities.SetNumUninitialized(Num);
+
+    ParallelFor(Num, [&](int32 i)
+    {
+        ABoid* Boid = Boids[i].Get();
+        if(!Boid)
+        {
+            NewVelocities[i] = FVector::ZeroVector;
+            return;
+        }
+
+        FVector SeparationVector = Sums[i].Separation;
+        FVector AlignmentVector = Sums[i].Alignment;
+        FVector CohesionVector = Sums[i].Cohesion;
+        const int32 n = Sums[i].Count;
+
+        if(n > 0)
+        {
+            AlignmentVector /= n;
+            AlignmentVector -= Boid->CustomVelocity;
+            CohesionVector /= n;
+            CohesionVector -= Boid->GetActorLocation();
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
+        + SeparationWeight * SeparationVector
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocities[i] = NewVelocity.GetClampedToSize(VMin, VMax);
+    });
+
+    // can't use parallelFor -> GameThread functions
+    for(int32 i = 0; i < NewVelocities.Num(); ++i)
+    {
+        if(ABoid* Boid = Boids[i].Get();
+        Boid)
+        {
+            FVector V = NewVelocities[i];
+            Boid->AddActorWorldOffset(V * DeltaTime);
+            Boid->SetActorRotation(V.Rotation());
+            Boid->CustomVelocity = V;
+        }
+    }
+}
+
 void UBoidManager::SequentialWork(float DeltaTime)
 {
     for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
@@ -333,5 +483,5 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
         --BoidsAlive;
     }
 
-    bIsParallel = Settings->bIsParallel;
+    WorkMode = Settings->WorkMode;
 }
