@@ -33,13 +33,16 @@ class UBoidManager : public UTickableWorldSubsystem
     void ParallelWork(float DeltaTime);
     void ParallelWorkFlat(float DeltaTime);
     void SequentialWork(float DeltaTime);
+    void SpatialParitionWork(float DeltaTime);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
+    TArray<TArray<TWeakObjectPtr<ABoid>>>SpatialPartition;
 
     // Settings
     float VMin = 0.f;
     float VMax = 0.f;
 
+    float NeighbourDistanceCheck = 0.f;
     float SqrNeighbourDistanceCheck = 0.f;
 
     TObjectPtr<ABoidsWorld> WorldBoundaries;
@@ -55,6 +58,8 @@ class UBoidManager : public UTickableWorldSubsystem
     TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
 
     EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
+
+    bool bShowSpatialPartition = false;
 
     void ApplySettings(UBoidsSettings* Settings);
 };

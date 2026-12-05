@@ -5,7 +5,9 @@
 #include "BoidsSettings.h"
 #include "Components/BrushComponent.h"
 #include "Containers/Array.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "Math/Color.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
 #include "Stats/Stats.h"
@@ -55,10 +57,31 @@ void UBoidManager::Tick(float DeltaTime)
         case EBoidsWorkMode::ParallelFlat:
             ParallelWorkFlat(DeltaTime);
             break;
+        case EBoidsWorkMode::SpatialParition:
+            SpatialParitionWork(DeltaTime);
+            break;
         case EBoidsWorkMode::Sequential:
         default:
             SequentialWork(DeltaTime);
             break;
+    }
+
+    FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
+    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
+    int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
+    if(bShowSpatialPartition)
+    {
+        for(int32 i = 0; i < SpatialPartition.Num(); ++i)
+        {
+            int32 Y = i / (GridSize * GridSize);
+            int32 X = (i / GridSize) % GridSize;
+            int32 Z = i  % GridSize;
+            FVector Center = FVector(X + 0.5, Y + 0.5, Z + 0.5) * CellSize;
+            Center += Bounds.GetBox().Min;
+            FColor Color = SpatialPartition[i].IsEmpty() ? FColor::Red : FColor::Green;
+            DrawDebugBox(GetWorld(), Center, FVector(CellSize * 0.5f),
+            Color, false, -1.f);
+        }
     }
 }
 
@@ -445,6 +468,154 @@ void UBoidManager::SequentialWork(float DeltaTime)
     }
 }
 
+// bad cache locally + memory churn
+void UBoidManager::SpatialParitionWork(float DeltaTime)
+{
+    FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
+    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
+    int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
+
+    SpatialPartition.Empty(); // favor move for Empty + SetNum for less churn
+    SpatialPartition.SetNum(GridSize * GridSize * GridSize);
+    for(TWeakObjectPtr<ABoid> Boid : Boids)
+    {
+        ABoid* BoidPtr = Boid.Get();
+        if(!BoidPtr)
+        {
+            continue;
+        }
+
+        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.GetBox().Min.Y) / CellSize), 0, GridSize - 1);
+        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.GetBox().Min.X) / CellSize), 0, GridSize - 1);
+        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.GetBox().Min.Z) / CellSize), 0, GridSize - 1);
+
+        int32 Idx = Y * GridSize * GridSize
+                    + X * GridSize
+                    + Z;
+        
+        SpatialPartition[Idx].Add(Boid);
+    }
+
+    for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
+    {
+        ABoid* Boid = WeakBoid.Get();
+        if(!Boid)
+        {
+            return;
+        }
+
+        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.GetBox().Min.Y) / CellSize), 0, GridSize - 1);
+        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.GetBox().Min.X) / CellSize), 0, GridSize - 1);
+        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.GetBox().Min.Z) / CellSize), 0, GridSize - 1);
+
+        int32 Idx = Y * GridSize * GridSize
+                    + X * GridSize
+                    + Z;
+
+        FVector BoidLocation = Boid->GetActorLocation();
+        FVector SeparationVector = FVector::ZeroVector;
+        FVector AlignmentVector = FVector::ZeroVector;
+        FVector CohesionVector = FVector::ZeroVector;
+        int32 n = 0;
+
+        TArray<int32>Neighbours;
+        
+        for(int32 y = -1; y <= 1; ++y)
+        {
+            for(int32 x = -1; x <= 1; ++x)
+            {
+                for(int32 z = -1; z <= 1; ++z)
+                {
+                    if(Y == 0 && y == -1)
+                    {
+                        continue;
+                    }
+                    if(X == 0 && x == -1)
+                    {
+                        continue;
+                    }
+                    if(Z == 0 && z == -1)
+                    {
+                        continue;
+                    }
+
+                    if(Y == GridSize - 1 && y == 1)
+                    {
+                        continue;
+                    }
+                    if(X == GridSize - 1 && x == 1)
+                    {
+                        continue;
+                    }
+                    if(Z == GridSize - 1 && z == 1)
+                    {
+                        continue;
+                    }
+
+                    int32 i = (Y + y) * GridSize * GridSize
+                                + (X + x) * GridSize
+                                + (Z + z);
+                    Neighbours.Add(i);
+                }
+            }
+        }
+
+        for(const int i : Neighbours)
+        {
+            for(TWeakObjectPtr<ABoid> WeakNeighbour : SpatialPartition[i])
+            {
+                // self check
+                ABoid* Neighbour = WeakNeighbour.Get();
+                if(!Neighbour || Boid == Neighbour)
+                {
+                    continue;
+                }
+    
+                // distance check
+                FVector NeighborLocation = Neighbour->GetActorLocation();
+                FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+                double VectorLenght = DistanceToNeighbor.SquaredLength();
+                if(VectorLenght > SqrNeighbourDistanceCheck)
+                {
+                    continue;
+                }
+    
+                SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
+                AlignmentVector += Neighbour->CustomVelocity;
+                CohesionVector += Neighbour->GetActorLocation();
+                ++n;
+            }
+        }
+
+        if(n > 0)
+        {
+            AlignmentVector /= n;
+            AlignmentVector -= Boid->CustomVelocity;
+            CohesionVector /= n;
+            CohesionVector -= Boid->GetActorLocation();
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
+        + SeparationWeight * SeparationVector
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
+
+        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
+        Boid->SetActorRotation(NewVelocity.Rotation());
+        Boid->CustomVelocity = NewVelocity;
+    }
+}
+
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 {
     if(!Settings)
@@ -456,6 +627,7 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     VMax = Settings->VMax;
 
     // Squared distance is cheaper than distance
+    NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
     SqrNeighbourDistanceCheck = Settings->NeighbourDistanceCheck * Settings->NeighbourDistanceCheck;
 
     WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
@@ -484,4 +656,6 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     }
 
     WorkMode = Settings->WorkMode;
+
+    bShowSpatialPartition = Settings->bShowSpatialPartition;
 }

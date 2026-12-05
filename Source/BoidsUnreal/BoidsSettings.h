@@ -14,9 +14,10 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnBoidsSettingsSaved, UBoidsSettings*);
 UENUM(BlueprintType)
 enum class EBoidsWorkMode : uint8
 {
-    Sequential   UMETA(DisplayName = "Sequential"),
-    Parallel     UMETA(DisplayName = "Parallel"),
-    ParallelFlat UMETA(DisplayName = "ParallelFlat")
+    Sequential      UMETA(DisplayName = "Sequential"),
+    Parallel        UMETA(DisplayName = "Parallel"),
+    ParallelFlat    UMETA(DisplayName = "ParallelFlat"),
+    SpatialParition UMETA(DisplayName = "SpatialParition")
 };
 
 UCLASS(MinimalAPI)
@@ -64,4 +65,7 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    bool bShowSpatialPartition = false;
 };
