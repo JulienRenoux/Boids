@@ -10,6 +10,8 @@
 #include "BoidManager.generated.h"
 
 class ABoidsWorld;
+class UNiagaraComponent;
+class UNiagaraSystem;
 
 UCLASS(MinimalAPI)
 class UBoidManager : public UTickableWorldSubsystem
@@ -47,6 +49,13 @@ class UBoidManager : public UTickableWorldSubsystem
     void FlatGridParallelWork(float DeltaTime);
     void DrawGridDebug();
 
+    void RefreshWorldBounds();
+    void StartGPUSimulation();
+    void StopGPUSimulation();
+    void PushGPUSettings();
+    void DestroyAllCPUBoids();
+    void EnsureCPUBoidCount();
+
     int32 PrepareFlatGrid();
     FVector ComputeFlatGridVelocity(int32 Slot) const;
     void IntegrateFlatGrid(int32 NumBoids, float DeltaTime);
@@ -73,6 +82,7 @@ class UBoidManager : public UTickableWorldSubsystem
 
     TObjectPtr<ABoidsWorld> WorldBoundaries;
 
+    float WorldEdgeBuffer = 0.f;
     float SqrWorldEdgeBuffer = 0.f;
     float ReturnToCenterSpreadDeg = 0.f;
 
@@ -86,6 +96,19 @@ class UBoidManager : public UTickableWorldSubsystem
     EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
 
     bool bShowSpatialPartition = false;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UNiagaraComponent> GPUBoidComponent;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UNiagaraSystem> GPUBoidSystem;
+
+    UPROPERTY(Transient)
+    TSoftObjectPtr<UNiagaraSystem> GPUBoidSystemAsset;
+
+    int32 GPULastBoidCount = INDEX_NONE;
+    FBox GPULastBounds = FBox(ForceInit);
+    bool bGPUParamsDirty = false;
 
     void ApplySettings(UBoidsSettings* Settings);
 };

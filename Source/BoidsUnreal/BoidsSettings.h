@@ -8,6 +8,7 @@
 #include "BoidsSettings.generated.h"
 
 class FObjectPostSaveRootContext;
+class UNiagaraSystem;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBoidsSettingsSaved, UBoidsSettings*);
 
@@ -19,7 +20,8 @@ enum class EBoidsWorkMode : uint8
     ParallelFlat    UMETA(DisplayName = "ParallelFlat"),
     SpatialParition UMETA(DisplayName = "SpatialParition"),
     FlatGrid        UMETA(DisplayName = "FlatGrid"),
-    FlatGridParallel UMETA(DisplayName = "FlatGridParallel")
+    FlatGridParallel UMETA(DisplayName = "FlatGridParallel"),
+    GPU             UMETA(DisplayName = "GPU")
 };
 
 UCLASS(MinimalAPI)
@@ -70,4 +72,7 @@ class UBoidsSettings : public UDataAsset
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     bool bShowSpatialPartition = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    TSoftObjectPtr<UNiagaraSystem> GPUBoidSystem;
 };

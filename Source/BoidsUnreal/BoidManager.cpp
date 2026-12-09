@@ -10,6 +10,9 @@
 #include "Math/Color.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Stats/Stats.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -47,6 +50,7 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
 
 void UBoidManager::Deinitialize()
 {
+    StopGPUSimulation();
     Super::Deinitialize();
 }
 
@@ -61,8 +65,34 @@ void UBoidManager::Tick(float DeltaTime)
         return;
     }
 
-    CachedWorldBounds = WorldBoundaries->GetComponentsBoundingBox();
-    CachedWorldCenter = WorldBoundaries->GetActorLocation();
+    RefreshWorldBounds();
+
+    if(WorkMode == EBoidsWorkMode::GPU)
+    {
+        if(GPUBoidComponent)
+        {
+            // A moved/rescaled volume changes the fixed bounds and the valid spawn
+            // volume. Rebuild once; weight changes are pushed without a reset.
+            if(!GPULastBounds.Equals(CachedWorldBounds))
+            {
+                const FVector Origin = CachedWorldBounds.GetCenter();
+                GPUBoidComponent->SetWorldLocation(Origin);
+                GPUBoidComponent->SetSystemFixedBounds(
+                    FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
+                PushGPUSettings();
+                GPUBoidComponent->ResetSystem();
+                GPULastBounds = CachedWorldBounds;
+                GPULastBoidCount = BoidsToSpawn;
+                bGPUParamsDirty = false;
+            }
+            else if(bGPUParamsDirty)
+            {
+                PushGPUSettings();
+                bGPUParamsDirty = false;
+            }
+        }
+        return;
+    }
 
     switch(WorkMode)
     {
@@ -108,6 +138,29 @@ void UBoidManager::RemoveBoid(TObjectPtr<ABoid> InBoid)
     Boids.Remove(InBoid);
 }
 
+void UBoidManager::RefreshWorldBounds()
+{
+    if(!WorldBoundaries)
+    {
+        CachedWorldBounds = FBox(ForceInit);
+        CachedWorldCenter = FVector::ZeroVector;
+        return;
+    }
+
+    // Single source of truth for every mode (CPU grid, boundary pull and GPU).
+    CachedWorldBounds = WorldBoundaries->GetComponentsBoundingBox();
+    if(!CachedWorldBounds.IsValid)
+    {
+        if(UBrushComponent* Brush = WorldBoundaries->GetBrushComponent())
+        {
+            CachedWorldBounds = Brush->Bounds.GetBox();
+        }
+    }
+
+    CachedWorldCenter = CachedWorldBounds.IsValid
+        ? CachedWorldBounds.GetCenter()
+        : WorldBoundaries->GetActorLocation();
+}
 
 FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
 {
@@ -480,9 +533,11 @@ void UBoidManager::SequentialWork(float DeltaTime)
 // bad cache locally + memory churn
 void UBoidManager::SpatialParitionWork(float DeltaTime)
 {
-    FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
+    const FBox Bounds = CachedWorldBounds.IsValid
+        ? CachedWorldBounds
+        : WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
-    int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
+    int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.GetExtent().GetMax()) / CellSize));
 
     SpatialPartition.Empty(); // favor move for Empty + SetNum for less churn
     SpatialPartition.SetNum(GridSize * GridSize * GridSize);
@@ -494,9 +549,9 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
             continue;
         }
 
-        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.GetBox().Min.Y) / CellSize), 0, GridSize - 1);
-        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.GetBox().Min.X) / CellSize), 0, GridSize - 1);
-        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.GetBox().Min.Z) / CellSize), 0, GridSize - 1);
+        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
+        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
+        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
 
         int32 Idx = Y * GridSize * GridSize
                     + X * GridSize
@@ -513,9 +568,9 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
             return;
         }
 
-        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.GetBox().Min.Y) / CellSize), 0, GridSize - 1);
-        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.GetBox().Min.X) / CellSize), 0, GridSize - 1);
-        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.GetBox().Min.Z) / CellSize), 0, GridSize - 1);
+        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
+        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
+        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
 
         int32 Idx = Y * GridSize * GridSize
                     + X * GridSize
@@ -631,7 +686,14 @@ int32 UBoidManager::PrepareFlatGrid()
         return 0;
     }
 
-    const FBox Bounds = WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
+    const FBox Bounds = CachedWorldBounds.IsValid
+        ? CachedWorldBounds
+        : WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
+    if(!Bounds.IsValid)
+    {
+        return 0;
+    }
+
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
     FlatGrid.Configure(Bounds, CellSize);
 
@@ -833,9 +895,11 @@ void UBoidManager::DrawGridDebug()
         return;
     }
 
-    const FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
+    const FBox Bounds = CachedWorldBounds.IsValid
+        ? CachedWorldBounds
+        : WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
-    const int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
+    const int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.GetExtent().GetMax()) / CellSize));
     if(SpatialPartition.Num() != GridSize * GridSize * GridSize)
     {
         return;
@@ -847,10 +911,175 @@ void UBoidManager::DrawGridDebug()
         const int32 X = (i / GridSize) % GridSize;
         const int32 Z = i % GridSize;
         FVector Center = FVector(X + 0.5, Y + 0.5, Z + 0.5) * CellSize;
-        Center += Bounds.GetBox().Min;
+        Center += Bounds.Min;
         const FColor Color = SpatialPartition[i].IsEmpty() ? FColor::Red : FColor::Green;
         DrawDebugBox(GetWorld(), Center, FVector(CellSize * 0.5f),
             Color, false, -1.f);
+    }
+}
+
+void UBoidManager::StartGPUSimulation()
+{
+    if(GPUBoidComponent)
+    {
+        bGPUParamsDirty = true;
+        return;
+    }
+
+    if(!GPUBoidSystem)
+    {
+        GPUBoidSystem = GPUBoidSystemAsset.LoadSynchronous();
+    }
+    if(!GPUBoidSystem)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: GPUBoidSystem could not be loaded; GPU simulation disabled."));
+        return;
+    }
+
+    if(!WorldBoundaries)
+    {
+        return;
+    }
+
+    RefreshWorldBounds();
+    if(!CachedWorldBounds.IsValid)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: world bounds are invalid; GPU simulation disabled."));
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if(!World)
+    {
+        return;
+    }
+
+    // Spawn at the box center and give Niagara local-space bounds. The simulation
+    // itself is world-space, so the user parameters stay in world coordinates.
+    const FVector Origin = CachedWorldBounds.GetCenter();
+    GPUBoidComponent = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+        World,
+        GPUBoidSystem,
+        Origin,
+        FRotator::ZeroRotator,
+        FVector::OneVector,
+        /*bAutoDestroy=*/false,
+        /*bAutoActivate=*/false,
+        ENCPoolMethod::None,
+        /*bPreCullCheck=*/false);
+
+    if(!GPUBoidComponent)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the GPU boid system."));
+        return;
+    }
+
+    GPUBoidComponent->SetSystemFixedBounds(
+        FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
+    PushGPUSettings();
+    GPUBoidComponent->Activate();
+    GPULastBoidCount = BoidsToSpawn;
+    GPULastBounds = CachedWorldBounds;
+    bGPUParamsDirty = false;
+}
+
+void UBoidManager::StopGPUSimulation()
+{
+    if(GPUBoidComponent)
+    {
+        GPUBoidComponent->Deactivate();
+        GPUBoidComponent->DestroyComponent();
+        GPUBoidComponent = nullptr;
+    }
+
+    GPULastBoidCount = INDEX_NONE;
+    GPULastBounds = FBox(ForceInit);
+    bGPUParamsDirty = false;
+}
+
+void UBoidManager::PushGPUSettings()
+{
+    if(!GPUBoidComponent || !CachedWorldBounds.IsValid)
+    {
+        return;
+    }
+
+    GPUBoidComponent->SetVariableInt(TEXT("User.BoidCount"), BoidsToSpawn);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.VMin"), VMin);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.VMax"), VMax);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.NeighbourRadius"), NeighbourDistanceCheck);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.SeparationWeight"), SeparationWeight);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.AlignmentWeight"), AlignmentWeight);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.CohesionWeight"), CohesionWeight);
+    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMin"), CachedWorldBounds.Min);
+    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMax"), CachedWorldBounds.Max);
+    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxCenter"), CachedWorldBounds.GetCenter());
+    GPUBoidComponent->SetVariableFloat(TEXT("User.EdgeBuffer"), WorldEdgeBuffer);
+    GPUBoidComponent->SetVariableFloat(TEXT("User.SpreadDeg"), ReturnToCenterSpreadDeg);
+}
+
+void UBoidManager::DestroyAllCPUBoids()
+{
+    // Copy first: DestroyActor -> EndPlay -> RemoveBoid mutates Boids.
+    TArray<TWeakObjectPtr<ABoid>> BoidsToDestroy = Boids;
+    Boids.Reset();
+
+    if(UWorld* World = GetWorld())
+    {
+        for(const TWeakObjectPtr<ABoid>& WeakBoid : BoidsToDestroy)
+        {
+            if(ABoid* Boid = WeakBoid.Get())
+            {
+                World->DestroyActor(Boid);
+            }
+        }
+    }
+}
+
+void UBoidManager::EnsureCPUBoidCount()
+{
+    Boids.RemoveAll([](const TWeakObjectPtr<ABoid>& WeakBoid)
+    {
+        return !WeakBoid.IsValid();
+    });
+
+    if(!CachedWorldBounds.IsValid)
+    {
+        RefreshWorldBounds();
+    }
+    if(!CachedWorldBounds.IsValid)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if(!World)
+    {
+        return;
+    }
+
+    int32 BoidsAlive = Boids.Num();
+    while(BoidsToSpawn > BoidsAlive)
+    {
+        const FVector RandomPosition = FMath::RandPointInBox(CachedWorldBounds);
+        AActor* Spawned = World->SpawnActor<AActor>(
+            BoidClassToSpawn, RandomPosition, FRotator::ZeroRotator, FActorSpawnParameters());
+        if(!Spawned)
+        {
+            break;
+        }
+        ++BoidsAlive;
+    }
+
+    while(BoidsToSpawn < BoidsAlive && Boids.Num() > 0)
+    {
+        ABoid* Boid = Boids.Last().Get();
+        Boids.Pop();
+        if(Boid)
+        {
+            World->DestroyActor(Boid);
+        }
+        --BoidsAlive;
     }
 }
 
@@ -881,6 +1110,7 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
         return;
     }
 
+    WorldEdgeBuffer = Settings->WorldEdgeBuffer;
     SqrWorldEdgeBuffer = Settings->WorldEdgeBuffer * Settings->WorldEdgeBuffer;
     ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
 
@@ -890,22 +1120,50 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 
     BoidsToSpawn = Settings->BoidsToSpawn;
     BoidClassToSpawn = Settings->BoidClassToSpawn;
+    GPUBoidSystemAsset = Settings->GPUBoidSystem;
 
-    int32 BoidsAlive = Boids.Num();
-    while(BoidsToSpawn > BoidsAlive)
-    {
-        FVector RandomPosition = FMath::RandPointInBox(WorldBoundaries->GetBrushComponent()->Bounds.GetBox());
-        GetWorld()->SpawnActor<AActor>(BoidClassToSpawn, RandomPosition, FRotator::ZeroRotator, FActorSpawnParameters());
-        ++BoidsAlive;
-    }
-
-    while(BoidsToSpawn < BoidsAlive)
-    {
-        GetWorld()->DestroyActor(Boids[BoidsAlive - 1].Get());
-        --BoidsAlive;
-    }
+    RefreshWorldBounds();
 
     WorkMode = Settings->WorkMode;
-
     bShowSpatialPartition = Settings->bShowSpatialPartition;
+
+    if(WorkMode == EBoidsWorkMode::GPU)
+    {
+        DestroyAllCPUBoids();
+
+        // Reload only when the soft reference actually points at another system.
+        UNiagaraSystem* LoadedSystem = GPUBoidSystemAsset.LoadSynchronous();
+        if(LoadedSystem != GPUBoidSystem)
+        {
+            StopGPUSimulation();
+            GPUBoidSystem = LoadedSystem;
+        }
+
+        if(!GPUBoidComponent)
+        {
+            StartGPUSimulation();
+        }
+        else
+        {
+            PushGPUSettings();
+            const bool bNeedsReset = GPULastBoidCount != BoidsToSpawn
+                || !GPULastBounds.Equals(CachedWorldBounds);
+            if(bNeedsReset)
+            {
+                const FVector Origin = CachedWorldBounds.GetCenter();
+                GPUBoidComponent->SetWorldLocation(Origin);
+                GPUBoidComponent->SetSystemFixedBounds(
+                    FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
+                GPUBoidComponent->ResetSystem();
+                GPULastBoidCount = BoidsToSpawn;
+                GPULastBounds = CachedWorldBounds;
+                bGPUParamsDirty = false;
+            }
+        }
+    }
+    else
+    {
+        StopGPUSimulation();
+        EnsureCPUBoidCount();
+    }
 }
