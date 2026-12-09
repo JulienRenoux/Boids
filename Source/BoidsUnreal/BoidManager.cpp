@@ -16,6 +16,8 @@
 
 DECLARE_STATS_GROUP(TEXT("BoidsStats"), STATGROUP_Boids, STATCAT_Advanced);
 DECLARE_CYCLE_STAT(TEXT("BoidManagerTick"), STAT_BoidManagerTick, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridWork"), STAT_FlatGridWork, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridBuild"), STAT_FlatGridBuild, STATGROUP_Boids);
 
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
@@ -49,6 +51,11 @@ void UBoidManager::Tick(float DeltaTime)
 
     Super::Tick(DeltaTime);
 
+    if(!WorldBoundaries)
+    {
+        return;
+    }
+
     switch(WorkMode)
     {
         case EBoidsWorkMode::Parallel:
@@ -60,28 +67,18 @@ void UBoidManager::Tick(float DeltaTime)
         case EBoidsWorkMode::SpatialParition:
             SpatialParitionWork(DeltaTime);
             break;
+        case EBoidsWorkMode::FlatGrid:
+            FlatGridWork(DeltaTime);
+            break;
         case EBoidsWorkMode::Sequential:
         default:
             SequentialWork(DeltaTime);
             break;
     }
 
-    FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
-    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
-    int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
     if(bShowSpatialPartition)
     {
-        for(int32 i = 0; i < SpatialPartition.Num(); ++i)
-        {
-            int32 Y = i / (GridSize * GridSize);
-            int32 X = (i / GridSize) % GridSize;
-            int32 Z = i  % GridSize;
-            FVector Center = FVector(X + 0.5, Y + 0.5, Z + 0.5) * CellSize;
-            Center += Bounds.GetBox().Min;
-            FColor Color = SpatialPartition[i].IsEmpty() ? FColor::Red : FColor::Green;
-            DrawDebugBox(GetWorld(), Center, FVector(CellSize * 0.5f),
-            Color, false, -1.f);
-        }
+        DrawGridDebug();
     }
 }
 
@@ -616,10 +613,160 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
     }
 }
 
+void UBoidManager::FlatGridWork(float DeltaTime)
+{
+    SCOPE_CYCLE_COUNTER(STAT_FlatGridWork);
+
+    if(!WorldBoundaries || Boids.Num() == 0 ||
+        !FMath::IsFinite(NeighbourDistanceCheck) || NeighbourDistanceCheck <= 0.f)
+    {
+        return;
+    }
+
+    const FBox Bounds = WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
+    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
+    FlatGrid.Configure(Bounds, CellSize);
+
+    // One actor access per boid. Dead weak pointers get a valid in-bounds position
+    // and are skipped again when the neighbourhood is queried.
+    FlatGridPositions.SetNumUninitialized(Boids.Num());
+    for(int32 i = 0; i < Boids.Num(); ++i)
+    {
+        ABoid* Boid = Boids[i].Get();
+        FlatGridPositions[i] = Boid ? Boid->GetActorLocation() : Bounds.Min;
+    }
+
+    {
+        SCOPE_CYCLE_COUNTER(STAT_FlatGridBuild);
+        FlatGrid.Build(FlatGridPositions);
+    }
+
+    for(int32 i = 0; i < Boids.Num(); ++i)
+    {
+        ABoid* Boid = Boids[i].Get();
+        if(!Boid)
+        {
+            continue;
+        }
+
+        const FVector BoidLocation = FlatGridPositions[i];
+        FBoidAccumulator Accumulator;
+
+        FlatGrid.ForEachItemNear(BoidLocation, [&](int32 j)
+        {
+            if(j == i)
+            {
+                return;
+            }
+
+            ABoid* Neighbour = Boids[j].Get();
+            if(!Neighbour)
+            {
+                return;
+            }
+
+            const FVector DistanceToNeighbor = BoidLocation - FlatGridPositions[j];
+            const double VectorLength = DistanceToNeighbor.SquaredLength();
+            if(VectorLength > SqrNeighbourDistanceCheck)
+            {
+                return;
+            }
+
+            Accumulator.Separation += DistanceToNeighbor / (VectorLength * 0.0001f);
+            Accumulator.Alignment += Neighbour->CustomVelocity;
+            Accumulator.Cohesion += FlatGridPositions[j];
+            ++Accumulator.Count;
+        });
+
+        FVector AlignmentVector = Accumulator.Alignment;
+        FVector CohesionVector = Accumulator.Cohesion;
+        if(Accumulator.Count > 0)
+        {
+            AlignmentVector /= Accumulator.Count;
+            AlignmentVector -= Boid->CustomVelocity;
+            CohesionVector /= Accumulator.Count;
+            CohesionVector -= BoidLocation;
+        }
+
+        FVector NewVelocity = Boid->CustomVelocity
+        + SeparationWeight * Accumulator.Separation
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+
+        //Random initial Boid velocity
+        if(NewVelocity.IsNearlyZero())
+        {
+            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
+            NewVelocity = RandomDirection * VMin;
+        }
+
+        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
+
+        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
+        Boid->SetActorRotation(NewVelocity.Rotation());
+        Boid->CustomVelocity = NewVelocity;
+    }
+}
+
+void UBoidManager::DrawGridDebug()
+{
+    if(!WorldBoundaries)
+    {
+        return;
+    }
+
+    if(WorkMode == EBoidsWorkMode::FlatGrid)
+    {
+        const float HalfCell = FlatGrid.GetCellSize() * 0.5f;
+        for(int32 i = 0; i < FlatGrid.CellCount; ++i)
+        {
+            int32 Begin = 0;
+            int32 End = 0;
+            FlatGrid.CellRange(i, Begin, End);
+            const FColor Color = Begin == End ? FColor::Red : FColor::Green;
+            DrawDebugBox(GetWorld(), FlatGrid.GetCellCenter(i), FVector(HalfCell),
+                Color, false, -1.f);
+        }
+        return;
+    }
+
+    if(WorkMode != EBoidsWorkMode::SpatialParition)
+    {
+        return;
+    }
+
+    const FBoxSphereBounds Bounds = WorldBoundaries->GetBrushComponent()->Bounds;
+    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
+    const int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.BoxExtent.GetMax()) / CellSize));
+    if(SpatialPartition.Num() != GridSize * GridSize * GridSize)
+    {
+        return;
+    }
+
+    for(int32 i = 0; i < SpatialPartition.Num(); ++i)
+    {
+        const int32 Y = i / (GridSize * GridSize);
+        const int32 X = (i / GridSize) % GridSize;
+        const int32 Z = i % GridSize;
+        FVector Center = FVector(X + 0.5, Y + 0.5, Z + 0.5) * CellSize;
+        Center += Bounds.GetBox().Min;
+        const FColor Color = SpatialPartition[i].IsEmpty() ? FColor::Red : FColor::Green;
+        DrawDebugBox(GetWorld(), Center, FVector(CellSize * 0.5f),
+            Color, false, -1.f);
+    }
+}
+
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 {
     if(!Settings)
     {
+        return;
+    }
+
+    if(Settings->NeighbourDistanceCheck <= 0.f)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: NeighbourDistanceCheck must be positive; ignoring settings update."));
         return;
     }
 
@@ -631,6 +778,12 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     SqrNeighbourDistanceCheck = Settings->NeighbourDistanceCheck * Settings->NeighbourDistanceCheck;
 
     WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
+    if(!WorldBoundaries)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: WorldBoundaries could not be loaded; boid simulation disabled."));
+        return;
+    }
+
     SqrWorldEdgeBuffer = Settings->WorldEdgeBuffer * Settings->WorldEdgeBuffer;
     ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
 

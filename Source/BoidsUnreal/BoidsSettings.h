@@ -17,7 +17,8 @@ enum class EBoidsWorkMode : uint8
     Sequential      UMETA(DisplayName = "Sequential"),
     Parallel        UMETA(DisplayName = "Parallel"),
     ParallelFlat    UMETA(DisplayName = "ParallelFlat"),
-    SpatialParition UMETA(DisplayName = "SpatialParition")
+    SpatialParition UMETA(DisplayName = "SpatialParition"),
+    FlatGrid        UMETA(DisplayName = "FlatGrid")
 };
 
 UCLASS(MinimalAPI)

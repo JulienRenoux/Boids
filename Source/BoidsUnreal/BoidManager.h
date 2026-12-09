@@ -5,6 +5,7 @@
 #include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Boid.h"
+#include "FlatSpatialGrid.h"
 
 #include "BoidManager.generated.h"
 
@@ -34,9 +35,14 @@ class UBoidManager : public UTickableWorldSubsystem
     void ParallelWorkFlat(float DeltaTime);
     void SequentialWork(float DeltaTime);
     void SpatialParitionWork(float DeltaTime);
+    void FlatGridWork(float DeltaTime);
+    void DrawGridDebug();
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
     TArray<TArray<TWeakObjectPtr<ABoid>>>SpatialPartition;
+
+    FFlatSpatialGrid FlatGrid;
+    TArray<FVector> FlatGridPositions;
 
     // Settings
     float VMin = 0.f;
