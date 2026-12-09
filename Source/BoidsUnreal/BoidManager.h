@@ -28,21 +28,41 @@ class UBoidManager : public UTickableWorldSubsystem
     void RemoveBoid(TObjectPtr<ABoid>);
 
     private:
+    struct FBoidGridState
+    {
+        FVector Position = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+        ABoid* Actor = nullptr;
+    };
+
     FVector ApplyWorldBoundaries(ABoid* InBoid);
     FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
+    void MoveBoid(ABoid* Boid, const FVector& Velocity, float DeltaTime);
 
     void ParallelWork(float DeltaTime);
     void ParallelWorkFlat(float DeltaTime);
     void SequentialWork(float DeltaTime);
     void SpatialParitionWork(float DeltaTime);
     void FlatGridWork(float DeltaTime);
+    void FlatGridParallelWork(float DeltaTime);
     void DrawGridDebug();
+
+    int32 PrepareFlatGrid();
+    FVector ComputeFlatGridVelocity(int32 Slot) const;
+    void IntegrateFlatGrid(int32 NumBoids, float DeltaTime);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
     TArray<TArray<TWeakObjectPtr<ABoid>>>SpatialPartition;
 
     FFlatSpatialGrid FlatGrid;
     TArray<FVector> FlatGridPositions;
+    TArray<FVector> FlatGridVelocities;
+    TArray<ABoid*> FlatGridActors;
+    TArray<FBoidGridState> FlatGridSortedStates;
+    TArray<FVector> FlatGridNewVelocities;
+
+    FBox CachedWorldBounds = FBox(ForceInit);
+    FVector CachedWorldCenter = FVector::ZeroVector;
 
     // Settings
     float VMin = 0.f;

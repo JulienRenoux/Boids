@@ -17,7 +17,12 @@
 DECLARE_STATS_GROUP(TEXT("BoidsStats"), STATGROUP_Boids, STATCAT_Advanced);
 DECLARE_CYCLE_STAT(TEXT("BoidManagerTick"), STAT_BoidManagerTick, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridWork"), STAT_FlatGridWork, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridParallelWork"), STAT_FlatGridParallelWork, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridBuild"), STAT_FlatGridBuild, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridSort"), STAT_FlatGridSort, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_Boids);
 
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
@@ -56,6 +61,9 @@ void UBoidManager::Tick(float DeltaTime)
         return;
     }
 
+    CachedWorldBounds = WorldBoundaries->GetComponentsBoundingBox();
+    CachedWorldCenter = WorldBoundaries->GetActorLocation();
+
     switch(WorkMode)
     {
         case EBoidsWorkMode::Parallel:
@@ -69,6 +77,9 @@ void UBoidManager::Tick(float DeltaTime)
             break;
         case EBoidsWorkMode::FlatGrid:
             FlatGridWork(DeltaTime);
+            break;
+        case EBoidsWorkMode::FlatGridParallel:
+            FlatGridParallelWork(DeltaTime);
             break;
         case EBoidsWorkMode::Sequential:
         default:
@@ -103,8 +114,8 @@ FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
     FVector CourseCorrection = FVector::ZeroVector;
 
     FVector BoidLocation = InBoid->GetActorLocation();
-    FVector WorldCenter = WorldBoundaries->GetActorLocation();
-    FBox BoundingBox = WorldBoundaries->GetComponentsBoundingBox();
+    const FVector& WorldCenter = CachedWorldCenter;
+    const FBox& BoundingBox = CachedWorldBounds;
     bool bIsInside;
     FVector ClosestPointToBoid = GetClosestPointOnBoxSurface(BoundingBox, BoidLocation, bIsInside);
 
@@ -162,6 +173,15 @@ FVector UBoidManager::GetClosestPointOnBoxSurface(const FBox& Box, const FVector
     ConsiderFace(Max.Z - Point.Z, FVector(Point.X, Point.Y, Max.Z)); // +Z
 
     return BestPoint;
+}
+
+void UBoidManager::MoveBoid(ABoid* Boid, const FVector& Velocity, float DeltaTime)
+{
+    Boid->SetActorLocationAndRotation(
+        Boid->GetActorLocation() + Velocity * DeltaTime,
+        Velocity.Rotation(),
+        false);
+    Boid->CustomVelocity = Velocity;
 }
 
 void UBoidManager::ParallelWork(float DeltaTime)
@@ -244,10 +264,7 @@ void UBoidManager::ParallelWork(float DeltaTime)
         if(ABoid* Boid = Boids[i].Get();
         Boid)
         {
-            FVector V = NewVelocities[i];
-            Boid->AddActorWorldOffset(V * DeltaTime);
-            Boid->SetActorRotation(V.Rotation());
-            Boid->CustomVelocity = V;
+            MoveBoid(Boid, NewVelocities[i], DeltaTime);
         }
     }
 }
@@ -389,10 +406,7 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
         if(ABoid* Boid = Boids[i].Get();
         Boid)
         {
-            FVector V = NewVelocities[i];
-            Boid->AddActorWorldOffset(V * DeltaTime);
-            Boid->SetActorRotation(V.Rotation());
-            Boid->CustomVelocity = V;
+            MoveBoid(Boid, NewVelocities[i], DeltaTime);
         }
     }
 }
@@ -459,9 +473,7 @@ void UBoidManager::SequentialWork(float DeltaTime)
         NewVelocity += ApplyWorldBoundaries(Boid);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
-        Boid->SetActorRotation(NewVelocity.Rotation());
-        Boid->CustomVelocity = NewVelocity;
+        MoveBoid(Boid, NewVelocity, DeltaTime);
     }
 }
 
@@ -607,20 +619,16 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
         NewVelocity += ApplyWorldBoundaries(Boid);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
-        Boid->SetActorRotation(NewVelocity.Rotation());
-        Boid->CustomVelocity = NewVelocity;
+        MoveBoid(Boid, NewVelocity, DeltaTime);
     }
 }
 
-void UBoidManager::FlatGridWork(float DeltaTime)
+int32 UBoidManager::PrepareFlatGrid()
 {
-    SCOPE_CYCLE_COUNTER(STAT_FlatGridWork);
-
     if(!WorldBoundaries || Boids.Num() == 0 ||
         !FMath::IsFinite(NeighbourDistanceCheck) || NeighbourDistanceCheck <= 0.f)
     {
-        return;
+        return 0;
     }
 
     const FBox Bounds = WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
@@ -629,11 +637,25 @@ void UBoidManager::FlatGridWork(float DeltaTime)
 
     // One actor access per boid. Dead weak pointers get a valid in-bounds position
     // and are skipped again when the neighbourhood is queried.
-    FlatGridPositions.SetNumUninitialized(Boids.Num());
-    for(int32 i = 0; i < Boids.Num(); ++i)
+    const int32 NumBoids = Boids.Num();
+    FlatGridPositions.SetNumUninitialized(NumBoids);
+    FlatGridVelocities.SetNumUninitialized(NumBoids);
+    FlatGridActors.SetNumUninitialized(NumBoids);
+    for(int32 i = 0; i < NumBoids; ++i)
     {
         ABoid* Boid = Boids[i].Get();
-        FlatGridPositions[i] = Boid ? Boid->GetActorLocation() : Bounds.Min;
+        if(Boid)
+        {
+            FlatGridPositions[i] = Boid->GetActorLocation();
+            FlatGridVelocities[i] = Boid->CustomVelocity;
+            FlatGridActors[i] = Boid;
+        }
+        else
+        {
+            FlatGridPositions[i] = Bounds.Min;
+            FlatGridVelocities[i] = FVector::ZeroVector;
+            FlatGridActors[i] = nullptr;
+        }
     }
 
     {
@@ -641,57 +663,90 @@ void UBoidManager::FlatGridWork(float DeltaTime)
         FlatGrid.Build(FlatGridPositions);
     }
 
-    for(int32 i = 0; i < Boids.Num(); ++i)
+    // Copy the per-boid state into cell order. The neighbour loop then walks
+    // contiguous memory instead of gathering through Items and weak pointers.
     {
-        ABoid* Boid = Boids[i].Get();
+        SCOPE_CYCLE_COUNTER(STAT_FlatGridSort);
+        FlatGridSortedStates.SetNumUninitialized(NumBoids);
+        for(int32 Slot = 0; Slot < NumBoids; ++Slot)
+        {
+            const int32 Item = FlatGrid.Items[Slot];
+            FBoidGridState& State = FlatGridSortedStates[Slot];
+            State.Position = FlatGridPositions[Item];
+            State.Velocity = FlatGridVelocities[Item];
+            State.Actor = FlatGridActors[Item];
+        }
+    }
+
+    return NumBoids;
+}
+
+FVector UBoidManager::ComputeFlatGridVelocity(int32 Slot) const
+{
+    const FBoidGridState& Self = FlatGridSortedStates[Slot];
+    if(!Self.Actor)
+    {
+        return FVector::ZeroVector;
+    }
+
+    const FVector BoidLocation = Self.Position;
+    FBoidAccumulator Accumulator;
+
+    FlatGrid.ForEachSlotNear(BoidLocation, [&](int32 NeighbourSlot)
+    {
+        if(NeighbourSlot == Slot)
+        {
+            return;
+        }
+
+        const FBoidGridState& Neighbour = FlatGridSortedStates[NeighbourSlot];
+        if(!Neighbour.Actor)
+        {
+            return;
+        }
+
+        const FVector DistanceToNeighbor = BoidLocation - Neighbour.Position;
+        const double VectorLength = DistanceToNeighbor.SquaredLength();
+        if(VectorLength > SqrNeighbourDistanceCheck)
+        {
+            return;
+        }
+
+        Accumulator.Separation += DistanceToNeighbor / (VectorLength * 0.0001f);
+        Accumulator.Alignment += Neighbour.Velocity;
+        Accumulator.Cohesion += Neighbour.Position;
+        ++Accumulator.Count;
+    });
+
+    FVector AlignmentVector = Accumulator.Alignment;
+    FVector CohesionVector = Accumulator.Cohesion;
+    if(Accumulator.Count > 0)
+    {
+        AlignmentVector /= Accumulator.Count;
+        AlignmentVector -= Self.Velocity;
+        CohesionVector /= Accumulator.Count;
+        CohesionVector -= BoidLocation;
+    }
+
+    return Self.Velocity
+        + SeparationWeight * Accumulator.Separation
+        + AlignmentWeight * AlignmentVector
+        + CohesionWeight * CohesionVector;
+}
+
+void UBoidManager::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
+{
+    SCOPE_CYCLE_COUNTER(STAT_FlatGridIntegrate);
+
+    for(int32 Slot = 0; Slot < NumBoids; ++Slot)
+    {
+        ABoid* Boid = FlatGridSortedStates[Slot].Actor;
         if(!Boid)
         {
             continue;
         }
 
-        const FVector BoidLocation = FlatGridPositions[i];
-        FBoidAccumulator Accumulator;
-
-        FlatGrid.ForEachItemNear(BoidLocation, [&](int32 j)
-        {
-            if(j == i)
-            {
-                return;
-            }
-
-            ABoid* Neighbour = Boids[j].Get();
-            if(!Neighbour)
-            {
-                return;
-            }
-
-            const FVector DistanceToNeighbor = BoidLocation - FlatGridPositions[j];
-            const double VectorLength = DistanceToNeighbor.SquaredLength();
-            if(VectorLength > SqrNeighbourDistanceCheck)
-            {
-                return;
-            }
-
-            Accumulator.Separation += DistanceToNeighbor / (VectorLength * 0.0001f);
-            Accumulator.Alignment += Neighbour->CustomVelocity;
-            Accumulator.Cohesion += FlatGridPositions[j];
-            ++Accumulator.Count;
-        });
-
-        FVector AlignmentVector = Accumulator.Alignment;
-        FVector CohesionVector = Accumulator.Cohesion;
-        if(Accumulator.Count > 0)
-        {
-            AlignmentVector /= Accumulator.Count;
-            AlignmentVector -= Boid->CustomVelocity;
-            CohesionVector /= Accumulator.Count;
-            CohesionVector -= BoidLocation;
-        }
-
-        FVector NewVelocity = Boid->CustomVelocity
-        + SeparationWeight * Accumulator.Separation
-        + AlignmentWeight * AlignmentVector
-        + CohesionWeight * CohesionVector;
+        FVector NewVelocity = FlatGridNewVelocities[Slot];
 
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
@@ -703,10 +758,52 @@ void UBoidManager::FlatGridWork(float DeltaTime)
         NewVelocity += ApplyWorldBoundaries(Boid);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        Boid->AddActorWorldOffset(NewVelocity * DeltaTime);
-        Boid->SetActorRotation(NewVelocity.Rotation());
-        Boid->CustomVelocity = NewVelocity;
+        MoveBoid(Boid, NewVelocity, DeltaTime);
     }
+}
+
+void UBoidManager::FlatGridWork(float DeltaTime)
+{
+    SCOPE_CYCLE_COUNTER(STAT_FlatGridWork);
+
+    const int32 NumBoids = PrepareFlatGrid();
+    if(NumBoids == 0)
+    {
+        return;
+    }
+
+    FlatGridNewVelocities.SetNumUninitialized(NumBoids);
+    {
+        SCOPE_CYCLE_COUNTER(STAT_FlatGridForce);
+        for(int32 Slot = 0; Slot < NumBoids; ++Slot)
+        {
+            FlatGridNewVelocities[Slot] = ComputeFlatGridVelocity(Slot);
+        }
+    }
+
+    IntegrateFlatGrid(NumBoids, DeltaTime);
+}
+
+void UBoidManager::FlatGridParallelWork(float DeltaTime)
+{
+    SCOPE_CYCLE_COUNTER(STAT_FlatGridParallelWork);
+
+    const int32 NumBoids = PrepareFlatGrid();
+    if(NumBoids == 0)
+    {
+        return;
+    }
+
+    FlatGridNewVelocities.SetNumUninitialized(NumBoids);
+    {
+        SCOPE_CYCLE_COUNTER(STAT_FlatGridParallelForce);
+        ParallelFor(NumBoids, [&](int32 Slot)
+        {
+            FlatGridNewVelocities[Slot] = ComputeFlatGridVelocity(Slot);
+        });
+    }
+
+    IntegrateFlatGrid(NumBoids, DeltaTime);
 }
 
 void UBoidManager::DrawGridDebug()
@@ -716,7 +813,7 @@ void UBoidManager::DrawGridDebug()
         return;
     }
 
-    if(WorkMode == EBoidsWorkMode::FlatGrid)
+    if(WorkMode == EBoidsWorkMode::FlatGrid || WorkMode == EBoidsWorkMode::FlatGridParallel)
     {
         const float HalfCell = FlatGrid.GetCellSize() * 0.5f;
         for(int32 i = 0; i < FlatGrid.CellCount; ++i)

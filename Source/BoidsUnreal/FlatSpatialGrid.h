@@ -177,9 +177,13 @@ public:
         OutEnd = CellStarts[Cell + 1];
     }
 
-    /** Visit every item index in the 3x3x3 block of cells around Position. */
+    /**
+     * Visit every slot in the 3x3x3 block of cells around Position.
+     * Slots index the item array passed to Build, or any parallel array
+     * sorted into the same order.
+     */
     template <typename Fn>
-    void ForEachItemNear(const FVector& Position, Fn&& Visit) const
+    void ForEachSlotNear(const FVector& Position, Fn&& Visit) const
     {
         const FIntVector C = CellCoords(Position);
         const int32 Max = GridSize - 1;
@@ -202,11 +206,21 @@ public:
                     const int32 End = CellStarts[Cell + 1];
                     for (int32 Slot = Begin; Slot < End; ++Slot)
                     {
-                        Visit(Items[Slot]);
+                        Visit(Slot);
                     }
                 }
             }
         }
+    }
+
+    /** Visit every item index in the 3x3x3 block of cells around Position. */
+    template <typename Fn>
+    void ForEachItemNear(const FVector& Position, Fn&& Visit) const
+    {
+        ForEachSlotNear(Position, [this, &Visit](int32 Slot)
+        {
+            Visit(Items[Slot]);
+        });
     }
 
     int32 NumItems() const { return Items.Num(); }
