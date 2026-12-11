@@ -5,6 +5,11 @@
 	"Description": "",
 	"Modules": [
 		{
+			"Name": "BoidsShaders",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
 			"Name": "BoidsUnreal",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

@@ -21,7 +21,8 @@ enum class EBoidsWorkMode : uint8
     SpatialParition UMETA(DisplayName = "SpatialParition"),
     FlatGrid        UMETA(DisplayName = "FlatGrid"),
     FlatGridParallel UMETA(DisplayName = "FlatGridParallel"),
-    GPU             UMETA(DisplayName = "GPU")
+    GPU             UMETA(DisplayName = "GPUNiagara"),
+    GPUCompute      UMETA(DisplayName = "GPUCompute")
 };
 
 UCLASS(MinimalAPI)

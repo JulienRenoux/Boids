@@ -1,12 +1,18 @@
 #include "BoidManager.h"
 
 #include "Async/ParallelFor.h"
+#include "BoidsGPUVisualizer.h"
+#include "BoidsGPUSim.h"
 #include "BoidsWorld.h"
 #include "BoidsSettings.h"
 #include "Components/BrushComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Containers/Array.h"
 #include "DrawDebugHelpers.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInterface.h"
 #include "Math/Color.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
@@ -29,6 +35,13 @@ DECLARE_CYCLE_STAT(TEXT("FlatGridSort"), STAT_FlatGridSort, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("GPUComputeUpdate"), STAT_GPUComputeUpdate, STATGROUP_Boids);
+
+static TAutoConsoleVariable<int32> CVarBoidsWorkModeOverride(
+    TEXT("Boids.WorkModeOverride"),
+    -1,
+    TEXT("Overrides the work mode from DA_BoidsSettings. -1 uses the asset; values match EBoidsWorkMode."),
+    ECVF_Default);
 
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
@@ -45,6 +58,7 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
     UBoidsSettings* Settings = LoadObject<UBoidsSettings>(nullptr, TEXT("/Game/DA_BoidsSettings.DA_BoidsSettings"));
     if(Settings)
     {
+        CachedSettings = Settings;
         Settings->OnSaved.AddUObject(this, &UBoidManager::ApplySettings);
         ApplySettings(Settings);
     }
@@ -54,6 +68,7 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
 void UBoidManager::Deinitialize()
 {
     StopGPUSimulation();
+    StopGPUComputeSimulation();
     Super::Deinitialize();
 }
 
@@ -62,6 +77,18 @@ void UBoidManager::Tick(float DeltaTime)
     SCOPE_CYCLE_COUNTER(STAT_BoidManagerTick);
 
     Super::Tick(DeltaTime);
+
+    // Console-driven mode switch, convenient for headless benchmark runs.
+    if(CachedSettings)
+    {
+        const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
+        const EBoidsWorkMode RequestedMode = static_cast<EBoidsWorkMode>(
+            FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)));
+        if(WorkModeOverride >= 0 && RequestedMode != WorkMode)
+        {
+            ApplySettings(CachedSettings);
+        }
+    }
 
     if(!WorldBoundaries)
     {
@@ -127,6 +154,40 @@ void UBoidManager::Tick(float DeltaTime)
                 bGPUParamsDirty = false;
             }
         }
+        return;
+    }
+
+    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    {
+        if(!GPUComputeSim.IsValid())
+        {
+            StartGPUComputeSimulation();
+        }
+
+        if(!GPUComputeSim.IsValid())
+        {
+            return;
+        }
+
+        // A moved/rescaled volume or a spawn-count change invalidates both the
+        // state buffers and the instance transforms. Rebuild from scratch.
+        if(GPUComputeLastBoidCount != BoidsToSpawn || !GPUComputeLastBounds.Equals(CachedWorldBounds))
+        {
+            StopGPUComputeSimulation();
+            StartGPUComputeSimulation();
+            return;
+        }
+
+        {
+            SCOPE_CYCLE_COUNTER(STAT_GPUComputeUpdate);
+            GPUComputeSim->EnqueueFrame(BuildGPUComputeParams(DeltaTime));
+        }
+
+        if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
+        {
+            UpdateGPUComputeVisualizer();
+        }
+
         return;
     }
 
@@ -1070,6 +1131,268 @@ void UBoidManager::PushGPUSettings()
     GPUBoidComponent->SetVariableInt(TEXT("User.GridResolution"), GridResolution);
 }
 
+namespace
+{
+    /** BP_Boid's visible mesh lives on the SCS component named VisualMesh; the
+     *  inherited MeshComponent can be empty, so prefer the named component. */
+    const UStaticMeshComponent* FindBoidVisualComponent(const ABoid* BoidCDO)
+    {
+        if(!BoidCDO)
+        {
+            return nullptr;
+        }
+
+        TArray<UStaticMeshComponent*> MeshComponents;
+        BoidCDO->GetComponents<UStaticMeshComponent>(MeshComponents);
+
+        for(const UStaticMeshComponent* Candidate : MeshComponents)
+        {
+            if(Candidate && Candidate->GetStaticMesh() && Candidate->GetFName() == TEXT("VisualMesh"))
+            {
+                return Candidate;
+            }
+        }
+
+        for(const UStaticMeshComponent* Candidate : MeshComponents)
+        {
+            if(Candidate && Candidate->GetStaticMesh())
+            {
+                return Candidate;
+            }
+        }
+
+        if(const UStaticMeshComponent* Fallback = BoidCDO->FindComponentByClass<UStaticMeshComponent>())
+        {
+            if(Fallback->GetStaticMesh())
+            {
+                return Fallback;
+            }
+        }
+
+        return nullptr;
+    }
+}
+
+void UBoidManager::StartGPUComputeSimulation()
+{
+    if(GPUComputeSim.IsValid())
+    {
+        return;
+    }
+
+    if(!WorldBoundaries || BoidsToSpawn <= 0)
+    {
+        return;
+    }
+
+    RefreshWorldBounds();
+    if(!CachedWorldBounds.IsValid)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: world bounds are invalid; GPU compute disabled."));
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if(!World)
+    {
+        return;
+    }
+
+    // Same visual as the Niagara path: BP_Boid's mesh/material/scale when
+    // available, otherwise the engine cone.
+    UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+    UMaterialInterface* Material = nullptr;
+    FVector MeshScale = FVector::OneVector;
+    bool bFoundBoidVisual = false;
+
+    // Prefer an explicitly configured boid class, but the native ABoid class
+    // has no mesh of its own: fall through to BP_Boid in that case.
+    if(UClass* BoidClass = BoidClassToSpawn.Get(); BoidClass && BoidClass != ABoid::StaticClass())
+    {
+        if(const ABoid* BoidCDO = Cast<ABoid>(BoidClass->GetDefaultObject()))
+        {
+            if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
+            {
+                Mesh = VisualComponent->GetStaticMesh();
+                MeshScale = VisualComponent->GetRelativeScale3D();
+                Material = VisualComponent->GetMaterial(0);
+                bFoundBoidVisual = true;
+            }
+        }
+    }
+
+    // The Niagara builder hardcodes BP_Boid; do the same so the compute row
+    // renders with the project's boid mesh even when the settings class is ABoid.
+    if(!bFoundBoidVisual)
+    {
+        if(UClass* BoidBlueprintClass = LoadClass<AActor>(nullptr, TEXT("/Game/BP_Boid.BP_Boid_C")))
+        {
+            if(const ABoid* BoidCDO = Cast<ABoid>(BoidBlueprintClass->GetDefaultObject()))
+            {
+                if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
+                {
+                    Mesh = VisualComponent->GetStaticMesh();
+                    MeshScale = VisualComponent->GetRelativeScale3D();
+                    Material = VisualComponent->GetMaterial(0);
+                    bFoundBoidVisual = true;
+                }
+            }
+        }
+    }
+
+    if(!Mesh)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: no mesh available for the GPU compute boids."));
+        return;
+    }
+
+    UE_LOG(LogTemp, Display,
+        TEXT("BoidsSettings: GPU compute visual mesh '%s', material '%s', scale %s."),
+        *GetNameSafe(Mesh),
+        *GetNameSafe(Material),
+        *MeshScale.ToString());
+
+    if(!GPUComputeVisualizer)
+    {
+        GPUComputeVisualizer = World->SpawnActor<ABoidsGPUVisualizer>();
+        if(!GPUComputeVisualizer)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the GPU compute visualizer."));
+            return;
+        }
+    }
+
+    const FVector Center = CachedWorldBounds.GetCenter();
+    GPUComputeStates.SetNumUninitialized(BoidsToSpawn);
+    TArray<FTransform> InitialTransforms;
+    InitialTransforms.SetNumUninitialized(BoidsToSpawn);
+
+    for(int32 Index = 0; Index < BoidsToSpawn; ++Index)
+    {
+        const FVector Position = FMath::RandPointInBox(CachedWorldBounds);
+        const FVector Velocity = FMath::VRand() * VMin;
+
+        FBoidGPUData& State = GPUComputeStates[Index];
+        State.Position = FVector4f(
+            static_cast<float>(Position.X - Center.X),
+            static_cast<float>(Position.Y - Center.Y),
+            static_cast<float>(Position.Z - Center.Z),
+            1.f);
+        State.Velocity = FVector4f(
+            static_cast<float>(Velocity.X),
+            static_cast<float>(Velocity.Y),
+            static_cast<float>(Velocity.Z),
+            0.f);
+
+        InitialTransforms[Index] = FTransform(Velocity.Rotation(), Position, MeshScale);
+    }
+
+    GPUComputeMeshScale = MeshScale;
+    GPUComputeFrameIndex = 0;
+    GPUComputeSim = MakeShared<FBoidsGPUSim>();
+    GPUComputeSim->Initialize(static_cast<uint32>(BoidsToSpawn), GPUComputeStates);
+
+    GPUComputeVisualizer->InitializeInstances(Mesh, Material, BoidsToSpawn, InitialTransforms);
+
+    GPUComputeLastBoidCount = BoidsToSpawn;
+    GPUComputeLastBounds = CachedWorldBounds;
+
+    // Keep the world-boundary volume visible: it is useful to see the box the
+    // compute simulation is clamped against.
+    WorldBoundaries->SetActorHiddenInGame(false);
+
+    // The volume's visual mesh can be hidden independently of the actor.
+    UStaticMeshComponent* BoundaryMesh = WorldBoundaries->FindComponentByClass<UStaticMeshComponent>();
+    if(BoundaryMesh)
+    {
+        BoundaryMesh->SetHiddenInGame(false);
+        BoundaryMesh->SetVisibility(true, true);
+    }
+
+    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: GPU compute simulation started with %d boids."), BoidsToSpawn);
+}
+
+void UBoidManager::StopGPUComputeSimulation()
+{
+    if(GPUComputeSim.IsValid())
+    {
+        GPUComputeSim->Release();
+        GPUComputeSim.Reset();
+    }
+
+    if(GPUComputeVisualizer)
+    {
+        GPUComputeVisualizer->Destroy();
+        GPUComputeVisualizer = nullptr;
+    }
+
+    GPUComputeStates.Reset();
+    GPUComputeLastBoidCount = INDEX_NONE;
+    GPUComputeLastBounds = FBox(ForceInit);
+    GPUComputeFrameIndex = 0;
+
+    if(WorldBoundaries)
+    {
+        WorldBoundaries->SetActorHiddenInGame(false);
+    }
+}
+
+FBoidsSimParams UBoidManager::BuildGPUComputeParams(float DeltaTime)
+{
+    FBoidsSimParams Params;
+
+    const FVector Extent = CachedWorldBounds.GetExtent();
+    Params.Extent = FVector3f(
+        static_cast<float>(Extent.X),
+        static_cast<float>(Extent.Y),
+        static_cast<float>(Extent.Z));
+    Params.VMin = VMin;
+    Params.VMax = VMax;
+    Params.SqrNeighbourDistance = SqrNeighbourDistanceCheck;
+    Params.SqrEdgeBuffer = SqrWorldEdgeBuffer;
+    Params.SeparationWeight = SeparationWeight;
+    Params.AlignmentWeight = AlignmentWeight;
+    Params.CohesionWeight = CohesionWeight;
+    Params.DeltaTime = DeltaTime;
+    Params.BoidCount = static_cast<uint32>(FMath::Max(0, BoidsToSpawn));
+    Params.FrameIndex = GPUComputeFrameIndex++;
+
+    return Params;
+}
+
+void UBoidManager::UpdateGPUComputeVisualizer()
+{
+    if(!GPUComputeVisualizer || GPUComputeStates.Num() == 0)
+    {
+        return;
+    }
+
+    TArray<FTransform> Transforms;
+    Transforms.SetNumUninitialized(GPUComputeStates.Num());
+
+    for(int32 Index = 0; Index < GPUComputeStates.Num(); ++Index)
+    {
+        const FBoidGPUData& State = GPUComputeStates[Index];
+        const FVector Position = CachedWorldCenter + FVector(
+            static_cast<double>(State.Position.X),
+            static_cast<double>(State.Position.Y),
+            static_cast<double>(State.Position.Z));
+        const FVector Velocity(
+            static_cast<double>(State.Velocity.X),
+            static_cast<double>(State.Velocity.Y),
+            static_cast<double>(State.Velocity.Z));
+
+        const FVector Direction = Velocity.GetSafeNormal();
+        const FQuat Rotation = Direction.IsNearlyZero()
+            ? FQuat::Identity
+            : FRotationMatrix::MakeFromX(Direction).ToQuat();
+
+        Transforms[Index] = FTransform(Rotation, Position, GPUComputeMeshScale);
+    }
+
+    GPUComputeVisualizer->UpdateInstances(Transforms);
+}
+
 void UBoidManager::DestroyAllCPUBoids()
 {
     // Copy first: DestroyActor -> EndPlay -> RemoveBoid mutates Boids.
@@ -1176,10 +1499,22 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     RefreshWorldBounds();
 
     WorkMode = Settings->WorkMode;
+
+    const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
+    if(WorkModeOverride >= 0)
+    {
+        WorkMode = static_cast<EBoidsWorkMode>(
+            FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)));
+    }
+
     bShowSpatialPartition = Settings->bShowSpatialPartition;
+
+    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: work mode %d (%s)"),
+        static_cast<int32>(WorkMode), WorkModeOverride >= 0 ? TEXT("override") : TEXT("asset"));
 
     if(WorkMode == EBoidsWorkMode::GPU)
     {
+        StopGPUComputeSimulation();
         DestroyAllCPUBoids();
 
         // Reload only when the soft reference actually points at another system.
@@ -1215,6 +1550,16 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     else
     {
         StopGPUSimulation();
-        EnsureCPUBoidCount();
+
+        if(WorkMode == EBoidsWorkMode::GPUCompute)
+        {
+            DestroyAllCPUBoids();
+            StartGPUComputeSimulation();
+        }
+        else
+        {
+            StopGPUComputeSimulation();
+            EnsureCPUBoidCount();
+        }
     }
 }

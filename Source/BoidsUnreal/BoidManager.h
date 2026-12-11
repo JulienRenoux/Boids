@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BoidsUnreal/BoidsSettings.h"
+#include "BoidsGPUData.h"
 #include "CoreMinimal.h"
 #include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -9,7 +10,9 @@
 
 #include "BoidManager.generated.h"
 
+class ABoidsGPUVisualizer;
 class ABoidsWorld;
+class FBoidsGPUSim;
 class UNiagaraComponent;
 class UNiagaraSystem;
 
@@ -53,6 +56,10 @@ class UBoidManager : public UTickableWorldSubsystem
     void StartGPUSimulation();
     void StopGPUSimulation();
     void PushGPUSettings();
+    void StartGPUComputeSimulation();
+    void StopGPUComputeSimulation();
+    void UpdateGPUComputeVisualizer();
+    FBoidsSimParams BuildGPUComputeParams(float DeltaTime);
     void DestroyAllCPUBoids();
     void EnsureCPUBoidCount();
 
@@ -97,6 +104,9 @@ class UBoidManager : public UTickableWorldSubsystem
     bool bShowSpatialPartition = false;
 
     UPROPERTY(Transient)
+    TObjectPtr<UBoidsSettings> CachedSettings;
+
+    UPROPERTY(Transient)
     TObjectPtr<UNiagaraComponent> GPUBoidComponent;
 
     UPROPERTY(Transient)
@@ -109,6 +119,18 @@ class UBoidManager : public UTickableWorldSubsystem
     FBox GPULastBounds = FBox(ForceInit);
     bool bGPUParamsDirty = false;
     float GPUSpawnStopTime = 0.f;
+
+    // Hand-written RDG compute simulation (separate from the Niagara path).
+    TSharedPtr<FBoidsGPUSim> GPUComputeSim;
+    TArray<FBoidGPUData> GPUComputeStates;
+
+    UPROPERTY(Transient)
+    TObjectPtr<ABoidsGPUVisualizer> GPUComputeVisualizer;
+
+    FVector GPUComputeMeshScale = FVector::OneVector;
+    int32 GPUComputeLastBoidCount = INDEX_NONE;
+    FBox GPUComputeLastBounds = FBox(ForceInit);
+    uint32 GPUComputeFrameIndex = 0;
 
     void ApplySettings(UBoidsSettings* Settings);
 };
