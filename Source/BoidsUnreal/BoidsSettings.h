@@ -30,7 +30,9 @@ class UBoidsSettings : public UDataAsset
     GENERATED_BODY()
 
     public:
-    void PostEditChangeProperty( struct FPropertyChangedEvent& PropertyChangedEvent) override;
+#if WITH_EDITOR
+    virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
 
     FOnBoidsSettingsSaved OnSaved;
     

@@ -11,8 +11,11 @@
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
 #include "NiagaraComponent.h"
+#include "NiagaraEmitterInstance.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "NiagaraSystemInstance.h"
+#include "NiagaraSystemInstanceController.h"
 #include "Stats/Stats.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -71,6 +74,38 @@ void UBoidManager::Tick(float DeltaTime)
     {
         if(GPUBoidComponent)
         {
+            // Spawned during OnWorldBeginPlay, which can run before the world reports
+            // HasBegunPlay(); Activate() is deferred in that case. Retry once the
+            // world is actually running instead of waiting forever.
+            if(GetWorld() && GetWorld()->HasBegunPlay() && !GPUBoidComponent->IsActive())
+            {
+                GPUBoidComponent->Activate();
+            }
+
+            if(GPUSpawnStopTime > 0.f && GetWorld())
+            {
+                const float Now = GetWorld()->GetTimeSeconds();
+                int32 SpawnedParticles = 0;
+                if (FNiagaraSystemInstanceControllerPtr Controller = GPUBoidComponent->GetSystemInstanceController())
+                {
+                    if (FNiagaraSystemInstance* Instance = Controller->GetSystemInstance_Unsafe())
+                    {
+                        for (const FNiagaraEmitterInstanceRef& EmitterInstance : Instance->GetEmitters())
+                        {
+                            SpawnedParticles += EmitterInstance->GetNumParticles();
+                        }
+                    }
+                }
+                const bool bReachedTarget = SpawnedParticles >= BoidsToSpawn;
+                const bool bKeepSpawning = Now < GPUSpawnStopTime && !bReachedTarget;
+                GPUBoidComponent->SetVariableFloat(TEXT("User.SpawnRate"),
+                    bKeepSpawning ? static_cast<float>(BoidsToSpawn) : 0.f);
+                if(!bKeepSpawning)
+                {
+                    GPUSpawnStopTime = 0.f;
+                }
+            }
+
             // A moved/rescaled volume changes the fixed bounds and the valid spawn
             // volume. Rebuild once; weight changes are pushed without a reset.
             if(!GPULastBounds.Equals(CachedWorldBounds))
@@ -79,6 +114,7 @@ void UBoidManager::Tick(float DeltaTime)
                 GPUBoidComponent->SetWorldLocation(Origin);
                 GPUBoidComponent->SetSystemFixedBounds(
                     FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
+                GPUSpawnStopTime = GetWorld() ? GetWorld()->GetTimeSeconds() + 2.5f : 0.f;
                 PushGPUSettings();
                 GPUBoidComponent->ResetSystem();
                 GPULastBounds = CachedWorldBounds;
@@ -178,10 +214,6 @@ FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
     {
         FVector TowardWorldCenter = WorldCenter - BoidLocation;
         TowardWorldCenter.Normalize();
-        if(FMath::IsNearlyZero(ReturnToCenterSpreadDeg) == false)
-        {
-            TowardWorldCenter = FMath::VRandCone(TowardWorldCenter, FMath::DegreesToRadians(ReturnToCenterSpreadDeg));
-        }
         if(bIsInside)
         {
             CourseCorrection = TowardWorldCenter * SqrWorldEdgeBuffer / DistanceToWorldEdgeDistance;
@@ -974,10 +1006,17 @@ void UBoidManager::StartGPUSimulation()
         return;
     }
 
+    // The world-boundary volume is a debug visualization and can occlude the
+    // GPU particles when the camera is outside the box. Hide it while the GPU
+    // simulation owns the visuals.
+    WorldBoundaries->SetActorHiddenInGame(true);
+
     GPUBoidComponent->SetSystemFixedBounds(
         FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
+    GPUSpawnStopTime = World->GetTimeSeconds() + 2.5f;
     PushGPUSettings();
     GPUBoidComponent->Activate();
+
     GPULastBoidCount = BoidsToSpawn;
     GPULastBounds = CachedWorldBounds;
     bGPUParamsDirty = false;
@@ -992,9 +1031,15 @@ void UBoidManager::StopGPUSimulation()
         GPUBoidComponent = nullptr;
     }
 
+    if(WorldBoundaries)
+    {
+        WorldBoundaries->SetActorHiddenInGame(false);
+    }
+
     GPULastBoidCount = INDEX_NONE;
     GPULastBounds = FBox(ForceInit);
     bGPUParamsDirty = false;
+    GPUSpawnStopTime = 0.f;
 }
 
 void UBoidManager::PushGPUSettings()
@@ -1014,8 +1059,15 @@ void UBoidManager::PushGPUSettings()
     GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMin"), CachedWorldBounds.Min);
     GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMax"), CachedWorldBounds.Max);
     GPUBoidComponent->SetVariableVec3(TEXT("User.BoxCenter"), CachedWorldBounds.GetCenter());
+    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxSize"), CachedWorldBounds.GetSize());
     GPUBoidComponent->SetVariableFloat(TEXT("User.EdgeBuffer"), WorldEdgeBuffer);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.SpreadDeg"), ReturnToCenterSpreadDeg);
+
+    const bool bSpawning = GPUSpawnStopTime > 0.f && GetWorld() && GetWorld()->GetTimeSeconds() < GPUSpawnStopTime;
+    GPUBoidComponent->SetVariableFloat(TEXT("User.SpawnRate"), bSpawning ? static_cast<float>(BoidsToSpawn) : 0.f);
+
+    const FVector WorldExtent = CachedWorldBounds.GetSize();
+    const int32 GridResolution = FMath::Max(1, FMath::FloorToInt(WorldExtent.GetMax() / FMath::Max(NeighbourDistanceCheck, 1.f)));
+    GPUBoidComponent->SetVariableInt(TEXT("User.GridResolution"), GridResolution);
 }
 
 void UBoidManager::DestroyAllCPUBoids()
@@ -1112,7 +1164,6 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 
     WorldEdgeBuffer = Settings->WorldEdgeBuffer;
     SqrWorldEdgeBuffer = Settings->WorldEdgeBuffer * Settings->WorldEdgeBuffer;
-    ReturnToCenterSpreadDeg = Settings->ReturnToCenterSpreadDeg;
 
     SeparationWeight = Settings->SeparationWeight;
     AlignmentWeight = Settings-> AlignmentWeight;

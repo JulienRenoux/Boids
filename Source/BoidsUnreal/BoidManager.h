@@ -84,7 +84,6 @@ class UBoidManager : public UTickableWorldSubsystem
 
     float WorldEdgeBuffer = 0.f;
     float SqrWorldEdgeBuffer = 0.f;
-    float ReturnToCenterSpreadDeg = 0.f;
 
     float SeparationWeight = 1.f;
     float AlignmentWeight = 1.f;
@@ -109,6 +108,7 @@ class UBoidManager : public UTickableWorldSubsystem
     int32 GPULastBoidCount = INDEX_NONE;
     FBox GPULastBounds = FBox(ForceInit);
     bool bGPUParamsDirty = false;
+    float GPUSpawnStopTime = 0.f;
 
     void ApplySettings(UBoidsSettings* Settings);
 };
