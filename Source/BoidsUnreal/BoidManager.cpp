@@ -1135,6 +1135,26 @@ FBoidsSimParams UBoidManager::BuildGPUComputeParams(float DeltaTime)
     Params.BoidCount = static_cast<uint32>(FMath::Max(0, BoidsToSpawn));
     Params.FrameIndex = GPUComputeFrameIndex++;
 
+    const FVector BoundsSpan = CachedWorldBounds.GetSize();
+    const float Span = static_cast<float>(
+        FMath::Max3(BoundsSpan.X, BoundsSpan.Y, BoundsSpan.Z));
+    float GridCellSize = FMath::Max(NeighbourDistanceCheck, 1.f);
+    int32 GridSize = FMath::Max(1, FMath::CeilToInt32(Span / GridCellSize));
+    const int32 MaxGridSize = 128;
+    if(GridSize > MaxGridSize)
+    {
+        GridSize = MaxGridSize;
+        GridCellSize = FMath::Max(GridCellSize, Span / static_cast<float>(MaxGridSize));
+    }
+
+    Params.GridMin = FVector3f(
+        static_cast<float>(-Extent.X),
+        static_cast<float>(-Extent.Y),
+        static_cast<float>(-Extent.Z));
+    Params.GridCellSize = GridCellSize;
+    Params.GridSize = static_cast<uint32>(GridSize);
+    Params.GridCellCount = static_cast<uint32>(GridSize * GridSize * GridSize);
+
     return Params;
 }
 

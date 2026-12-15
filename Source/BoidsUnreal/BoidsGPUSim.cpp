@@ -285,28 +285,162 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
         FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
         TEXT("Boids.SimOut"));
 
-    FBoidsSimCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FBoidsSimCS::FParameters>();
-    PassParameters->BoidCount = Params.BoidCount;
-    PassParameters->FrameIndex = Params.FrameIndex;
-    PassParameters->DeltaTime = Params.DeltaTime;
-    PassParameters->Extent = Params.Extent;
-    PassParameters->VMin = Params.VMin;
-    PassParameters->VMax = Params.VMax;
-    PassParameters->SqrNeighbourDistance = Params.SqrNeighbourDistance;
-    PassParameters->SqrEdgeBuffer = Params.SqrEdgeBuffer;
-    PassParameters->SeparationWeight = Params.SeparationWeight;
-    PassParameters->AlignmentWeight = Params.AlignmentWeight;
-    PassParameters->CohesionWeight = Params.CohesionWeight;
-    PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
-    PassParameters->OutBoids = GraphBuilder.CreateUAV(OutBuffer);
+    const uint32 GridCellCount = FMath::Max(1u, Params.GridCellCount);
+    const uint32 GridSize = FMath::Max(1u, Params.GridSize);
+    const uint32 ScanBlockCount = (GridCellCount + 255u) / 256u;
 
-    TShaderMapRef<FBoidsSimCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
-    FComputeShaderUtils::AddPass(
-        GraphBuilder,
-        RDG_EVENT_NAME("BoidsSimStep"),
-        ComputeShader,
-        PassParameters,
-        FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+    FRDGBufferRef CellStartsBuffer = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount + 1u),
+        TEXT("Boids.GridCellStarts"));
+    FRDGBufferRef CursorsBuffer = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount),
+        TEXT("Boids.GridCursors"));
+    FRDGBufferRef BlockTotalsBuffer = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), ScanBlockCount),
+        TEXT("Boids.GridBlockTotals"));
+    FRDGBufferRef SortedIndicesBuffer = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumBoids),
+        TEXT("Boids.GridSortedIndices"));
+    FRDGBufferRef SortedBoidsBuffer = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
+        TEXT("Boids.GridSortedBoids"));
+
+    {
+        FBoidsGridClearCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridClearCS::FParameters>();
+        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
+        PassParameters->Cursors = GraphBuilder.CreateUAV(CursorsBuffer);
+
+        TShaderMapRef<FBoidsGridClearCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridClear"),
+            Shader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount + 1u), 256));
+    }
+
+    {
+        FBoidsGridCountCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridCountCS::FParameters>();
+        PassParameters->BoidCount = NumBoids;
+        PassParameters->GridSize = GridSize;
+        PassParameters->GridCellSize = Params.GridCellSize;
+        PassParameters->GridMin = Params.GridMin;
+        PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
+        PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
+
+        TShaderMapRef<FBoidsGridCountCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridCount"),
+            Shader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+    }
+
+    {
+        FBoidsGridScanBlocksCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridScanBlocksCS::FParameters>();
+        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
+        PassParameters->BlockTotals = GraphBuilder.CreateUAV(BlockTotalsBuffer);
+
+        TShaderMapRef<FBoidsGridScanBlocksCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridScanBlocks"),
+            Shader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount), 256));
+    }
+
+    {
+        FBoidsGridScanBlockTotalsCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridScanBlockTotalsCS::FParameters>();
+        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->BlockTotals = GraphBuilder.CreateUAV(BlockTotalsBuffer);
+
+        TShaderMapRef<FBoidsGridScanBlockTotalsCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridScanBlockTotals"),
+            Shader,
+            PassParameters,
+            FIntVector(1, 1, 1));
+    }
+
+    {
+        FBoidsGridAddOffsetsCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridAddOffsetsCS::FParameters>();
+        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->BoidCount = NumBoids;
+        PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
+        PassParameters->BlockTotalsSRV = GraphBuilder.CreateSRV(BlockTotalsBuffer);
+
+        TShaderMapRef<FBoidsGridAddOffsetsCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridAddOffsets"),
+            Shader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount), 256));
+    }
+
+    {
+        FBoidsGridScatterCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridScatterCS::FParameters>();
+        PassParameters->BoidCount = NumBoids;
+        PassParameters->GridSize = GridSize;
+        PassParameters->GridCellSize = Params.GridCellSize;
+        PassParameters->GridMin = Params.GridMin;
+        PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
+        PassParameters->CellStartsSRV = GraphBuilder.CreateSRV(CellStartsBuffer);
+        PassParameters->Cursors = GraphBuilder.CreateUAV(CursorsBuffer);
+        PassParameters->SortedIndices = GraphBuilder.CreateUAV(SortedIndicesBuffer);
+        PassParameters->SortedBoids = GraphBuilder.CreateUAV(SortedBoidsBuffer);
+
+        TShaderMapRef<FBoidsGridScatterCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridScatter"),
+            Shader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+    }
+
+    {
+        FBoidsGridComputeCS::FParameters* PassParameters =
+            GraphBuilder.AllocParameters<FBoidsGridComputeCS::FParameters>();
+        PassParameters->BoidCount = Params.BoidCount;
+        PassParameters->FrameIndex = Params.FrameIndex;
+        PassParameters->DeltaTime = Params.DeltaTime;
+        PassParameters->Extent = Params.Extent;
+        PassParameters->VMin = Params.VMin;
+        PassParameters->VMax = Params.VMax;
+        PassParameters->SqrNeighbourDistance = Params.SqrNeighbourDistance;
+        PassParameters->SqrEdgeBuffer = Params.SqrEdgeBuffer;
+        PassParameters->SeparationWeight = Params.SeparationWeight;
+        PassParameters->AlignmentWeight = Params.AlignmentWeight;
+        PassParameters->CohesionWeight = Params.CohesionWeight;
+        PassParameters->GridSize = GridSize;
+        PassParameters->GridCellSize = Params.GridCellSize;
+        PassParameters->GridMin = Params.GridMin;
+        PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
+        PassParameters->CellStartsSRV = GraphBuilder.CreateSRV(CellStartsBuffer);
+        PassParameters->SortedIndicesSRV = GraphBuilder.CreateSRV(SortedIndicesBuffer);
+        PassParameters->SortedBoidsSRV = GraphBuilder.CreateSRV(SortedBoidsBuffer);
+        PassParameters->OutBoids = GraphBuilder.CreateUAV(OutBuffer);
+
+        TShaderMapRef<FBoidsGridComputeCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+        FComputeShaderUtils::AddPass(
+            GraphBuilder,
+            RDG_EVENT_NAME("BoidsGridCompute"),
+            ComputeShader,
+            PassParameters,
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+    }
 
     // Read back the new state if a slot is free. If all slots are busy we skip
     // one frame of rendering rather than stalling.

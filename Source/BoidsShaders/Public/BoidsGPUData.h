@@ -32,4 +32,8 @@ struct FBoidsSimParams
     float DeltaTime = 0.f;
     uint32 BoidCount = 0;
     uint32 FrameIndex = 0;
+    FVector3f GridMin = FVector3f::ZeroVector;
+    float GridCellSize = 1.f;
+    uint32 GridSize = 1;
+    uint32 GridCellCount = 0;
 };
