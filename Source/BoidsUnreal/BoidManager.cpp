@@ -628,6 +628,33 @@ bool UBoidManager::IsSimulationReady() const
     return CPUSimulation.Num() == RuntimeConfig.BoidsToSpawn && Visualizer != nullptr;
 }
 
+FString UBoidManager::GetActiveSimulationName() const
+{
+    if(const UEnum* WorkModeEnum = StaticEnum<EBoidsWorkMode>())
+    {
+        const FText DisplayName = WorkModeEnum->GetDisplayNameTextByValue(
+            static_cast<int64>(RuntimeConfig.WorkMode));
+        if(!DisplayName.IsEmpty())
+        {
+            return DisplayName.ToString();
+        }
+
+        return WorkModeEnum->GetNameStringByValue(static_cast<int64>(RuntimeConfig.WorkMode));
+    }
+
+    return TEXT("Unknown");
+}
+
+int32 UBoidManager::GetSimulatedBoidCount() const
+{
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::GPUCompute)
+    {
+        return GPUComputeSim.IsValid() ? GPUComputeStates.Num() : 0;
+    }
+
+    return CPUSimulation.Num();
+}
+
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 {
     if(!Settings)

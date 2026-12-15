@@ -63,6 +63,9 @@ class UBoidManager : public UTickableWorldSubsystem
     bool ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCount);
     bool IsSimulationReady() const;
 
+    FString GetActiveSimulationName() const;
+    int32 GetSimulatedBoidCount() const;
+
     private:
 
 
