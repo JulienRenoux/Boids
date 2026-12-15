@@ -1,136 +1,277 @@
-tude comparative et empirique des mécanismes de 
-parallélisme dans Unreal Engine appliqués à la simulation de 
-systèmes émergents
+# Étude comparative et empirique des mécanismes de parallélisme dans Unreal Engine appliqués à la simulation de systèmes émergents
+
+## Introduction
+
+La simulation de comportements collectifs, comme les volées d'oiseaux ou les bancs de poissons, repose sur des interactions locales entre agents. Le modèle des Boids de Craig Reynolds [1] applique trois règles, séparation, alignement et cohésion, à chaque agent en fonction de ses voisins. Dans son implantation directe, chaque boid examine l'ensemble des autres boids à chaque pas de temps. Le coût est quadratique en fonction du nombre d'agents et devient un goulot d'étranglement pour le processeur lorsque la population augmente.
+
+Unreal Engine propose plusieurs mécanismes de parallélisme, notamment `ParallelFor` et `ParallelForWithTaskContext` dans le Task Graph, le framework Mass et les compute shaders exécutés via le Render Dependency Graph (RDG). La documentation technique décrit ces outils séparément. Les comparaisons quantitatives sur une même charge de simulation restent limitées, en particulier lorsque le rendu et la simulation partagent le même frame budget. Une modification du temps de simulation n'a d'effet sur le framerate que si elle se situe dans la partie de la trame qui limite le débit.
+
+L'objectif principal de cette étude est d'évaluer empiriquement l'impact des mécanismes de parallélisme d'Unreal Engine sur les performances d'une simulation de Boids. Cet objectif se décompose en cinq sous-objectifs:
+
+1. Identifier et catégoriser les mécanismes de parallélisme natifs applicables aux simulations d'agents.
+2. Développer une implantation séquentielle naïve servant de référence.
+3. Implémenter plusieurs variantes CPU et GPU de l'algorithme des Boids.
+4. Mesurer les gains de performance selon plusieurs échelles de population.
+5. Formuler des recommandations de conception pour le choix des architectures parallèles.
+
+La démarche expérimentale comporte trois phases. La première est une revue de la littérature consacrée au modèle des Boids, aux approches parallèles et aux implantations GPU existantes [1], [4], [7], [8], [9], [10]. La deuxième couvre l'implémentation du prototype sous Unreal Engine 5.8.3 sur Linux, avec une version séquentielle puis six variantes parallèles. La troisième est l'analyse comparative des temps de calcul CPU, des temps GPU et des temps de trame pour des populations allant de 500 à 100 000 boids.
+
+Le projet est organisé en deux modules C++. `BoidsUnreal` contient la logique de simulation, les réglages, le visualiseur instancié, le HUD et le sous-système de benchmark. `BoidsShaders` déclare les shaders globaux utilisés par la version GPU. Le point d'entrée de la simulation est `UBoidManager`, un `UTickableWorldSubsystem` qui lit le Data Asset `DA_BoidsSettings`, met à jour les paramètres d'exécution et pilote la simulation CPU ou GPU à chaque trame.
+
+La capture ci-dessous montre le mode `FlatGridParallel` avec 20 000 boids pendant 20 secondes.
+
+![Capture du mode FlatGridParallel avec 20 000 boids](capture_flatgridparallel_20000.gif)
+
+## Boids
+
+### Modèle de Reynolds
 
 $$
-\int_0^1 x^2 \, dx = \frac{1}{3}
+\begin{aligned}
+\mathcal{N}_i &= \left\{ j \neq i : \lVert \mathbf{p}_i - \mathbf{p}_j \rVert \leq r \right\}, \\
+\mathbf{S}_i &= 10^4 \sum_{j \in \mathcal{N}_i} \frac{\mathbf{p}_i - \mathbf{p}_j}{\lVert \mathbf{p}_i - \mathbf{p}_j \rVert^2}, \\
+\mathbf{A}_i &= \frac{1}{\lvert \mathcal{N}_i \rvert} \sum_{j \in \mathcal{N}_i} \mathbf{v}_j - \mathbf{v}_i, \\
+\mathbf{C}_i &= \frac{1}{\lvert \mathcal{N}_i \rvert} \sum_{j \in \mathcal{N}_i} \mathbf{p}_j - \mathbf{p}_i, \\
+\mathbf{v}_i(t+\Delta t) &= \operatorname{clamp}\left( \mathbf{v}_i(t) + w_s \mathbf{S}_i + w_a \mathbf{A}_i + w_c \mathbf{C}_i,\, v_{\min},\, v_{\max} \right), \\
+\mathbf{p}_i(t+\Delta t) &= \mathbf{p}_i(t) + \Delta t\,\mathbf{v}_i(t+\Delta t).
+\end{aligned}
 $$
 
-Intro
+Le modèle retenu suit les trois règles classiques décrites par Reynolds [1]. Pour un boid donné, la séparation additionne une force de répulsion dirigée des voisins proches vers le boid. Le code utilise `DistanceToNeighbor / (VectorLength * 0.0001f)`, où `DistanceToNeighbor` est le vecteur du voisin vers le boid et `VectorLength` sa longueur au carré. Cette formulation équivaut à une répulsion en 1/d² multipliée par un facteur constant de 10 000.
 
-Boids
+L'alignement calcule la moyenne des vitesses des voisins, puis soustrait la vitesse courante du boid. La cohésion calcule la moyenne des positions des voisins, puis soustrait la position courante. Les trois vecteurs sont pondérés par `SeparationWeight`, `AlignmentWeight` et `CohesionWeight` et additionnés à la vitesse courante.
+
+Deux corrections s'ajoutent au calcul. Si la nouvelle vitesse est presque nulle, une direction aléatoire est tirée dans un cône de 180 degrés autour de la direction courante, avec une norme égale à `VMin`. La fonction `ApplyWorldBoundaries` ajoute une poussée vers le centre de la boîte englobante lorsque le boid se trouve dans la zone tampon périphérique ou à l'extérieur. La vitesse est finalement bornée entre `VMin` et `VMax`, puis la position est intégrée par `Position += Velocity * DeltaTime`.
+
+La détection de voisinage compare la distance au carré à `NeighbourDistanceCheck * NeighbourDistanceCheck`. Un boid n'est jamais considéré comme son propre voisin. Le calcul ne comporte ni collisions physiques, ni obstacle, ni requête de navigation. Les collisions entre acteurs ont été retirées pendant le projet et les boids sont rendus par des instances sans collision.
+
+### Paramètres
+
+Les valeurs par défaut sont définies dans `UBoidsSettings` et peuvent être modifiées dans le Data Asset `DA_BoidsSettings`.
+
+| Paramètre | Valeur par défaut | Rôle |
+| --- | ---: | --- |
+| `VMin` | 500 | Vitesse minimale après bornage |
+| `VMax` | 1000 | Vitesse maximale après bornage |
+| `NeighbourDistanceCheck` | 500 | Rayon de voisinage |
+| `WorldEdgeBuffer` | 200 | Largeur de la zone de correction aux frontières |
+| `SeparationWeight` | 1 | Poids de la séparation |
+| `AlignmentWeight` | 1 | Poids de l'alignement |
+| `CohesionWeight` | 1 | Poids de la cohésion |
+| `BoidsToSpawn` | 50 | Nombre de boids |
+| `WorkMode` | `Sequential` | Mode de simulation |
+
+Les paramètres sont relus à l'exécution. Une sauvegarde du Data Asset dans l'éditeur déclenche `OnSaved`, qui appelle `UBoidManager::ApplySettings`. La variable console `Boids.WorkModeOverride` permet de forcer le mode de simulation sans modifier l'asset. La valeur `-1` réactive le mode configuré dans le Data Asset. Le HUD affiche le mode actif et le nombre de boids simulés.
+
+### Intégration dans le projet
+
+La simulation CPU est isolée dans la structure `FBoidsCPUSim`. Elle conserve les positions et les vitesses dans des `TArray<FVector>` et expose une méthode `Step` qui aiguille vers l'une des six implantations CPU. Les paramètres de simulation sont transmis dans une structure `FParameters`, ce qui sépare les réglages du code de calcul.
+
+Le rendu utilise `ABoidsInstancedVisualizer`, qui contient un `UInstancedStaticMeshComponent`. Chaque boid correspond à une instance de maillage. Les transformations sont construites à partir des positions et des vitesses, avec une rotation alignée sur la direction du mouvement. L'orientation provient soit du maillage de `ABoid`, soit d'un cône par défaut. Le composant est configuré sans collision, sans ombre et sans contribution à la navigation. Les transformations sont envoyées par `BatchUpdateInstancesTransforms`.
+
+La version GPU est gérée par `FBoidsGPUSim`. Elle envoie une commande de rendu par trame, exécute le graphe de compute shaders sur le thread de rendu et récupère les résultats de manière asynchrone. Le visualiseur reçoit les états GPU issus du dernier readback disponible. Les positions stockées côté GPU sont relatives au centre de la boîte englobante afin de conserver une précision suffisante en float32.
+
+Le sous-système `UBoidsBenchmarkSubsystem` pilote les campagnes de mesure lorsque l'application est lancée avec l'argument `-BoidsBenchmark`. Il lit la liste des couples mode et population dans `Config/DefaultGame.ini`, ou dans un fichier externe passé par `-BoidsBenchmarkConfig`. Il écrit les résultats dans `benchmark_data.csv`. Le script `Tools/generate_benchmark_graph.py` produit `benchmark_graph.png` à partir de ce CSV. Le script `Tools/run_benchmark.sh` enchaîne la compilation, le cook, le staging Linux et l'exécution du benchmark.
 
 ## Journal
-Lectures
-09-16
-revue de littérature
-09-23
-Je travaille sur la partie revue de littérature en indiquant pour chaque référence, dans ce qui sera éventuellement mon rapport final, quelle information elle apporte et comment ça peut être utilise au projet. Je documente aussi les approches non naïves possibles dans Unreal.
-09-30
-J'ai terminé et de setuper mon environnement de développement sur Unreal/Linux et j'ai créé mon projet que j'ai mis sur GitHub. Je suis prêt à commencer à coder.
-10-07
-architecture
-boids
-manager
-10-14
-premier version naive fonctionnelle
-settings
-setting modifiables au runtime
-10-21
-refactoring version naive
-10-28
---
-11-04
-Frontiere similation
-11-11
-Naive Parralel for
-Switch au runtime entre solution parallelle et solution sequentielle
-11-18
-experimentation avec les poids de l'algorithme boids
-11-25
-Solution paralleleFlat avec tableau au lieu de matrice
-12-02
-Partition spatial naive
-12-09
-retirer le calcul des collisions sur les boids
-partition spatiale comptée
-version GPU
-Redaction rapport
-retrait gu engine mod pour stat : pas besoin de mesure en us ou ns
-12-16
-captures ici
 
-Versions algo
-- Naif
-- ParallelFor
-- ParallelForFlat
-- SpatialPartition
-- SpatialPartitionFlat
-- SpatialPartitionFlatParallel
-- GPU
+Le tableau suivant reprend les étapes du projet dans l'ordre chronologique.
 
-Finding
+| Date | Étape | Résultat |
+| --- | --- | --- |
+| 09-16 | Revue de littérature | Recensement des références sur les Boids, le parallélisme et les implantations GPU |
+| 09-23 | Analyse des approches | Documentation des approches non naïves disponibles dans Unreal Engine |
+| 09-30 | Environnement | Installation d'Unreal Engine sous Linux et création du dépôt GitHub |
+| 10-07 | Architecture | Séparation entre les boids, le gestionnaire de simulation et le monde |
+| 10-14 | Version naïve | Première simulation fonctionnelle et réglages modifiables à l'exécution |
+| 10-21 | Refactoring | Réutilisation des voisinages et nettoyage de la version naïve |
+| 11-04 | Frontières | Ajout et validation de la boîte de délimitation du monde |
+| 11-11 | Parallélisme CPU | Ajout de `ParallelFor` et bascule à l'exécution entre séquentiel et parallèle |
+| 11-18 | Paramètres | Expérimentation sur les poids et les paramètres des Boids |
+| 11-25 | Tableaux plats | Ajout du mode `ParallelFlat` avec espace linéaire de paires |
+| 12-02 | Partition spatiale | Première grille spatiale avec listes par cellule |
+| 12-09 | Optimisation | Retrait des collisions, grille comptée, préparation de la version GPU |
+| 12-11 | GPU | Premier compute shader fonctionnel, puis passage complet sous RDG |
+| 12-15 | Benchmark | Intégration du benchmark, des statistiques GPU et des sorties CSV et graphique |
 
-Recommendations
+## Versions de l'algorithme
 
-Aller plus loin
-Mass framework
-Octree
-Sur ce projet les meilleures implémentation de l'algorithme des Boids sont maintenant GPU bound, ce qui veut dire que c'est le GPU aui consitue le goulot d'étranglement pour le framerate total. Le problème se situe probablement au niveau du renderer dont il faudrait analyser les performance pour comprendre comment en améliorer les performances.
+Le projet comporte sept modes de simulation, exposés par l'énumération `EBoidsWorkMode`.
 
+| Mode | Index | Représentation | Parallélisme | Mise à jour |
+| --- | ---: | --- | --- | --- |
+| `Sequential` | 0 | Tableaux de positions et de vitesses | Aucun | Séquentielle, en place |
+| `Parallel` | 1 | Tableaux de positions et de vitesses | `ParallelFor` sur les boids | Différée après calcul |
+| `ParallelFlat` | 2 | Boucle de paires aplatie | `ParallelForWithTaskContext` sur N × N | Différée après calcul |
+| `SpatialParition` | 3 | `TArray<TArray<int32>>` par cellule | Aucun | Séquentielle, en place |
+| `FlatGrid` | 4 | Grille uniforme en tableau trié | Aucun | Différée après calcul |
+| `FlatGridParallel` | 5 | Grille uniforme en tableau trié | `ParallelFor` sur les cases triées | Différée après calcul |
+| `GPUCompute` | 6 | Compute shaders RDG | Groupes de 256 threads | Sur GPU |
 
-La simulation de comportements collectifs (ex. volées d'oiseaux, bancs de 
-poissons), fréquemment basée sur l'algorithme des Boids de Craig Reynolds, repose 
-sur des interactions locales dont la complexité algorithmique est typiquement 
-quadratique. Lorsqu'elle est implémentée de manière séquentielle ou naïve au sein 
-d'un moteur de jeu moderne comme Unreal Engine, cette simulation devient 
-rapidement un goulot d'étranglement pour le processeur à mesure que le nombre 
-d'agents augmente. Bien qu'Unreal Engine intègre diverses architectures de 
-parallélisme (Task Graph, ParallelFor, MassFramework), le choix et l'efficacité 
-relative de ces mécanismes pour ce type de charge de calcul restent peu 
-documentés de façon comparative.
-L'objectif principal de cette étude est d'évaluer de manière empirique l'impact des 
-différents paradigmes de parallélisme d'Unreal Engine sur les performances d'une 
-simulation d'agents autonomes.
-Cet objectif principal est divisé comme suit:
-• Identifier et catégoriser les mécanismes de parallélisme natifs d'Unreal 
-Engine applicables aux simulations d'agents.
-Page 4 de 5
-• Développer un prototype de référence sous forme d’implémentation naïve 
-séquentielle qui servira de point de comparaison.
-• Implémenter les variantes parallèles de l'algorithme des Boids en exploitant 
-les architectures identifiées.
-• Mesurer quantitativement le gain de performance apporté par chaque 
-approche selon plusieurs échelles de charge.
-• Formuler un guide de recommandations sur les meilleures pratiques de 
-parallélisation dans Unreal Engine.
-Le projet adoptera une démarche expérimentale découpée en trois phases :
-1. Revue de la littérature : Analyse de la documentation technique et travaux 
-existants afin de recenser les fonctionnalités de multithreading compatibles 
-avec le système de boids dans le moteur de jeu Unreal Engine.
-2. Implémentation et expérimentation : Programmation de la version 
-séquentielle de l'algorithme, puis décomposition et portage du code sur les 
-différents systèmes parallèles retenus.
-3. Analyse comparative : Profilage des performances (temps de calcul par image 
-en millisecondes, charge CPU/GPU) en faisant varier le nombre d'entités.
-Les résultats permettront de dresser un profil de performance des outils de 
-parallélisme d'Unreal Engine face à un problème algorithmique lourd. L'étude se 
-conclura par des recommandations d'ingénierie logicielle destinées à guider le choix 
-des architectures parallèles selon les contraintes de simulation
+### Sequential
 
+`SequentialWork` parcourt les boids dans l'ordre du tableau. Pour chaque boid, il parcourt tous les autres boids, filtre les voisins par distance au carré et accumule séparation, alignement et cohésion. Le calcul produit une nouvelle vitesse, applique le repli aléatoire, la correction de frontière et le bornage de vitesse, puis appelle immédiatement `MoveBoid`.
 
-[1] C. W. Reynolds, “Flocks, herds and schools: A distributed behavioral model”, 
-ACM SIGGRAPH Computer Graphics, vol. 21, no. 4, pp. 25–34, Jul. 1987.
-[2] M. McCool, J. Reinders, and A. Robison, “Structured Parallel Programming: 
-Patterns for Efficient Computation”, San Francisco, CA, USA: Morgan Kaufmann, 
-2012.
-[3] R. Nystrom, “Game Programming Patterns”, Seattle, WA, USA: Genever Benning, 
-2014.
-[4] B. Zhou and S. Zhou, “Parallel simulation of group behaviors”, Proceedings of the 
-2004 Winter Simulation Conference, 2004.
-[5] M. Marzolla and G. D'Angelo, “Parallel Sort-Based Matching for Data Distribution 
-Management on Shared-Memory Multiprocessors”, Mar. 2017.
-[6] M. Marzolla, G. D'Angelo, and M. Mandrioli, “A Parallel Data Distribution 
-Management Algorithm”, Proceedings of International Symposium on Distributed 
-Simulation and Real Time Applications, Sep. 2013.
-Page 5 de 5
-[7] D. P. B. Joselli, F. R. Z. Neto, C. R. Rodrigues, R. R. Tozour, and E. W. Clua, “A 
-Flocking Boids Simulation and Optimization Structure for Mobile Multicore 
-Architectures”, Proceedings of SBGames 2012, 2012.
-[8] U. Erra, R. De Chiara, V. Scarano, and M. Tatafiore, “Massive Simulation Using 
-GPU of a Distributed Behavioral Model of a Flock with Obstacle Avoidance”, Euro-Par 
-2004 Parallel Processing Workshops, pp. 233–240, 2004.
-[9] A. R. Silva, W. S. Lages, and L. Chaimowicz, “Improving Boids Algorithm in GPU 
-Using Estimated Self Occlusion”, Proceedings of SBGames 2008, 2008.
-[10] V. Tomáš, “flocking.cpp: Implementation of Boids on CPU and GPU Using 
-Compute Shaders”, https://github.com/notlikely/flocking.cpp , 2020.
+La mise à jour est effectuée en place. Les boids situés plus loin dans le tableau lisent donc les positions et les vitesses déjà modifiées par les boids précédents. La complexité est O(N²) et le coût par boid augmente avec le carré de la population.
+
+### Parallel
+
+`ParallelWork` utilise `ParallelFor` sur l'intervalle `0..N`. Chaque tâche calcule la nouvelle vitesse d'un boid à partir des tableaux `CPUPositions` et `CPUVelocities`, qui restent en lecture seule pendant le calcul. Les résultats sont écrits dans un tableau `NewVelocities`. Une boucle séquentielle applique ensuite `MoveBoid` pour tous les boids.
+
+Le découpage sur les boids évite les verrous et les écritures concurrentes. La complexité reste O(N²), mais le travail est réparti sur les threads disponibles. La boucle d'intégration finale reste séquentielle.
+
+### ParallelFlat
+
+`ParallelWorkFlat` transforme le double parcours des boids en un espace linéaire de N × N indices. `ParallelForWithTaskContext` traite ces indices par lots. Chaque contexte de tâche possède un tableau d'accumulateurs de taille N, décrit par `FBoidPartialSums`. Pour une paire `(i, j)`, la tâche vérifie le voisinage et ajoute les contributions dans l'accumulateur du boid `i`.
+
+Une phase séquentielle fusionne ensuite les tableaux partiels de tous les contextes. Un second `ParallelFor` normalise les accumulations, applique les poids, le repli aléatoire, les frontières et le bornage. Une boucle finale met à jour les positions.
+
+Cette variante augmente le parallélisme du parcours de paires. Elle ajoute en contrepartie une allocation de N accumulateurs par contexte et une fusion de l'ensemble des contextes. Sur les mesures réalisées, ce surcoût dépasse le gain de parallélisme par rapport à `Parallel`.
+
+### SpatialParition
+
+`SpatialParitionWork` construit une grille uniforme tridimensionnelle. La taille de cellule est `max(1, ceil(NeighbourDistanceCheck))`. La dimension de la grille est calculée à partir de l'étendue de la boîte englobante. Chaque cellule stocke une `TArray<int32>` d'indices de boids.
+
+Pour chaque boid, le mode parcourt les 27 cellules voisines, filtre les indices par distance au carré et accumule les trois forces. La mise à jour est effectuée en place dans la boucle des boids. Cette implantation réduit le nombre de candidats examinés par rapport au parcours complet, au prix d'allocations par cellule et d'un accès mémoire dispersé. Le commentaire présent dans le code source signale une localité de cache insuffisante et une pression mémoire liée aux tableaux dynamiques.
+
+### FlatGrid
+
+`FlatSpatialGrid` remplace les listes par cellule par une structure contiguë fondée sur un tri par comptage. La configuration est fournie par `FBoidsGridConfig`. Si le nombre de cellules par axe dépasse `MaxGridSize = 128`, la taille de cellule est augmentée pour respecter la limite, ce qui ne remet pas en cause la couverture du rayon de voisinage.
+
+La construction comporte trois étapes. La première compte les boids par cellule dans `CellStarts`. La deuxième effectue une somme préfixe exclusive pour transformer les comptes en offsets de début. La troisième répartit les indices dans `Items` à l'aide de curseurs `Cursors`. Les tampons sont conservés et réutilisés entre les trames lorsque la configuration ne change pas.
+
+Après la construction, les états des boids sont copiés dans `FlatGridSortedStates`, dans l'ordre des cellules. Cette copie aligne position, vitesse et indice original dans un tableau contigu. Le calcul des forces parcourt la grille triée, puis `IntegrateFlatGrid` écrit les nouvelles vitesses et positions dans les tableaux d'origine. La recherche de voisins utilise les 27 cellules autour de la position du boid. La taille de cellule étant supérieure ou égale au rayon de voisinage, cette couronne contient tous les voisins pertinents.
+
+### FlatGridParallel
+
+`FlatGridParallelWork` réutilise la construction et le tri de `FlatGrid`, qui restent séquentiels. La boucle de calcul des vitesses est remplacée par un `ParallelFor` sur les cases du tableau trié. Chaque tâche lit `FlatGridSortedStates`, qui est immuable pendant le calcul, et écrit dans `FlatGridNewVelocities` à sa case dédiée. L'intégration et la mise à jour des boids restent séquentielles.
+
+La préparation de la grille, qui comprend le comptage, la somme préfixe, la répartition et la copie triée, n'est pas parallélisée. La phase de calcul des forces est la partie parallèle. Cette séparation explique une partie de la différence entre `FlatGrid` et `FlatGridParallel` lorsque la population augmente.
+
+### GPUCompute
+
+La version GPU déplace l'ensemble du pas de simulation dans des compute shaders déclarés dans `Source/BoidsShaders` et implémentés dans `Shaders/BoidsGrid.usf`. Le chemin d'une trame comprend sept passes:
+
+1. `BoidsGridClear` remet à zéro les comptes et les curseurs de cellule.
+2. `BoidsGridCount` compte les boids par cellule avec des ajouts atomiques.
+3. `BoidsGridScanBlocks` calcule une somme préfixe par bloc de 256 cellules dans une mémoire partagée.
+4. `BoidsGridScanBlockTotals` calcule les totaux des blocs dans un seul groupe de 256 threads.
+5. `BoidsGridAddOffsets` ajoute les offsets de blocs aux débuts de cellule.
+6. `BoidsGridScatter` répartit les indices et les états des boids dans les tableaux triés avec des curseurs atomiques.
+7. `BoidsGridCompute` recherche les voisins dans les 27 cellules, applique les trois règles, la correction de frontière et le bornage, puis écrit position et vitesse dans le tampon de sortie.
+
+Les états GPU sont stockés dans une structure de 32 octets, `FBoidGPUData`, composée de deux `float4` pour la position et la vitesse. Trois tampons d'état sont conservés et utilisés en alternance. Les tampons de grille sont créés lors de la première trame, puis réutilisés tant que le nombre de boids et la taille de grille restent identiques. Trois emplacements de readback permettent de récupérer l'état sans bloquer le thread de rendu. Lorsqu'aucun emplacement n'est libre, la copie est ignorée pour la trame courante plutôt que de provoquer une attente. Le temps GPU est mesuré par requêtes de timestamp encadrant l'exécution du graphe.
+
+La grille GPU partage la configuration `FBoidsGridConfig` avec la grille CPU. La dimension maximale est également de 128 cellules par axe. La taille de cellule est fixée par `NeighbourDistanceCheck`. La version GPU conserve les mêmes règles et la même correction de frontière que la version CPU, avec des fonctions équivalentes dans le shader.
+
+## Mesures
+
+### Conditions expérimentales
+
+Les mesures ont été réalisées sur la configuration matérielle et logicielle suivante.
+
+| Élément | Valeur |
+| --- | --- |
+| Processeur | Intel Core i7-11700K, 8 coeurs, 16 threads, 3,60 GHz |
+| Mémoire vive | 63 Go |
+| Carte graphique | NVIDIA GeForce GTX 970, 4 Go |
+| Pilote NVIDIA | 580.196.07 |
+| Système | Ubuntu 24.04.5 LTS, noyau 6.8.0-155 |
+| API graphique | Vulkan 1.3.275, RHI SM5 |
+| Moteur | Unreal Engine 5.8.3 |
+
+Le benchmark s'exécute sur un build Linux `Test` stagé, en fenêtre 1280 × 720. La synchronisation verticale est désactivée et `t.MaxFPS` est fixé à 0. Chaque cas commence par une phase de chauffe d'au moins 5 trames et 0,15 s. La mesure dure au moins 60 trames et 3 s, avec une durée maximale de 7,5 s. Chaque changement de mode ou de population réinitialise la simulation. Les valeurs reportées sont des moyennes par trame sur les trames mesurées. Les données brutes se trouvent dans `benchmark_data.csv` et le graphique dans `benchmark_graph.png`.
+
+Les statistiques utilisées sont les suivantes.
+
+| Mesure | Définition |
+| --- | --- |
+| `CPUBoidsMs` | Temps CPU mesuré dans `UBoidManager::Tick` autour du pas de simulation et de la mise à jour du visualiseur |
+| `GPUBoidMs` | Temps GPU du graphe de simulation, mesuré par requêtes de timestamp en mode `GPUCompute` |
+| `GPUTotalMs` | Temps GPU de la trame complète, issu des compteurs de cycles du RHI |
+| `FrameMs` | Intervalle entre deux appels à `UBoidManager::Tick` |
+| `FPS` | `1000 / FrameMs` moyen |
+
+`CPUBoidsMs` inclut la préparation et l'envoi des transformations d'instances sur le thread principal pour les modes CPU. Pour le mode GPU, il inclut la soumission de la commande, la récupération éventuelle du readback et la mise à jour du visualiseur. Cette mesure représente donc le coût du chemin de simulation côté jeu, et non le seul temps du calcul des forces.
+
+![Graphique des performances du benchmark](benchmark_graph.png)
+
+*Figure 1. Temps CPU, temps GPU, FPS et zoom sur les populations de 50 000 à 100 000 boids.*
+
+### Mesures à 10 000 boids
+
+La version séquentielle atteint 104,95 ms par trame à 10 000 boids, soit 9,53 FPS. Le coût CPU passe de 0,416 ms à 500 boids à 103,977 ms à 10 000 boids. Entre 1 000 et 10 000 boids, pour un facteur 10 sur la population, le coût CPU est multiplié par 78,4, ce qui est proche d'une croissance quadratique.
+
+`Parallel` réduit le coût CPU à 14,376 ms à 10 000 boids, soit un facteur 7,23 par rapport à `Sequential`, et porte le framerate à 42,41 FPS. Le gain reste inférieur au nombre de threads logiques disponibles, ici 16, en raison de la partie séquentielle, de la mise à jour du visualiseur, des coûts de synchronisation et de la pression sur le cache et la bande passante mémoire.
+
+`ParallelFlat` est plus lent que `Parallel` sur tous les points mesurés. À 10 000 boids, il consomme 33,013 ms contre 14,376 ms pour `Parallel`, soit environ 2,3 fois plus. L'espace de travail par contexte de tâche et la fusion des accumulateurs annulent le gain attendu du découpage plus fin des paires.
+
+Les deux modes à grille réduisent le coût CPU à 6,945 ms pour `SpatialParition` et 5,200 ms pour `FlatGrid`, soit respectivement 15,0 et 20,0 fois moins que `Sequential`. `FlatGridParallel` descend à 1,727 ms, soit 60,2 fois moins que `Sequential` et 3,0 fois moins que `FlatGrid`. À cette population, `FrameMs` reste compris entre 23,390 ms et 24,602 ms pour les cinq modes parallèles, ce qui montre que les écarts de temps de simulation inférieurs à environ 1 ms ont un effet limité sur le framerate. Le mode `GPUCompute` affiche un temps de simulation GPU de 0,372 ms et un coût CPU de 0,711 ms, pour une trame de 24,602 ms.
+
+### Montée en charge
+
+À 100 000 boids, `FlatGridParallel` conserve le coût CPU le plus faible parmi les modes CPU avec 21,618 ms. `FlatGrid` reste à 86,105 ms et `SpatialParition` à 141,863 ms. `FlatGrid` est 1,65 fois plus rapide que `SpatialParition` sur le coût CPU, et `FlatGridParallel` est 6,56 fois plus rapide que `SpatialParition` et 3,98 fois plus rapide que `FlatGrid`.
+
+La croissance du coût entre 10 000 et 100 000 boids est inférieure à un facteur 10 pour plusieurs modes à grille: le coût CPU est multiplié par 20,4 pour `SpatialParition`, par 16,6 pour `FlatGrid`, par 12,5 pour `FlatGridParallel` et par 9,85 pour le chemin CPU de `GPUCompute`. Le temps de simulation GPU passe de 0,372 ms à 10 000 boids à 15,188 ms à 100 000 boids, soit un facteur 40,8. Cette croissance provient du nombre moyen de voisins par cellule, qui augmente avec la densité puisque le volume du monde et le rayon de voisinage sont fixes.
+
+À 100 000 boids, les temps de trame des modes à grille et du mode GPU deviennent très proches du temps GPU total. `GPUCompute` réduit le coût CPU du chemin de simulation à 7,003 ms et exécute la simulation en 15,188 ms sur le GPU. Le temps GPU total atteint toutefois 117,811 ms et la trame 119,368 ms, soit 8,38 FPS. `FlatGridParallel` obtient 105,846 ms de trame et 9,45 FPS avec 21,618 ms de calcul CPU. `FlatGrid` obtient le meilleur temps de trame à cette population avec 105,126 ms et 9,51 FPS. L'écart entre `GPUCompute` et `FlatGridParallel` sur le temps de trame, environ 13,5 ms, est du même ordre que le temps de simulation GPU de 15,188 ms. Le déplacement du calcul sur le GPU ajoute donc une charge à un GPU déjà limitant à forte population.
+
+À 500 boids, les temps de trame de tous les modes se situent entre 14,039 ms et 15,070 ms. La simulation ne représente qu'une fraction faible de la trame, et les écarts de performance entre modes restent limités. À 30 000 boids, `SpatialParition`, `FlatGrid` et `FlatGridParallel` se situent entre 40,884 ms et 41,528 ms de trame. À partir de 40 000 boids, les temps GPU totaux dépassent largement les temps CPU des modes à grille et deviennent le facteur dominant du framerate.
+
+Les mesures proviennent d'une seule exécution par cas. Les écarts inférieurs à environ 1 ms entre modes doivent être considérés comme du bruit de mesure. Le benchmark ne fournit pas d'intervalle de confiance ni de répétition intercalée des modes.
+
+## Recommandations
+
+1. Utiliser `Sequential` comme référence de validation et non comme mode de production au-delà de quelques milliers de boids. Son coût quadratique et sa mise à jour en place simplifient la compréhension, mais son temps CPU dépasse 100 ms à 10 000 boids sur la machine testée.
+
+2. Préférer `ParallelFor` sur les boids lorsque la simulation doit rester proche du parcours complet et que la population reste modérée. Le mode `Parallel` obtient un facteur 7,23 à 10 000 boids avec une mise en oeuvre simple et sans allocation persistante de grille.
+
+3. Écarter `ParallelFlat` pour cette charge. L'aplatissement de la boucle de paires ajoute des tableaux d'accumulateurs par tâche et une phase de fusion coûteuse. Le mode reste plus lent que `Parallel` à toutes les populations mesurées.
+
+4. Utiliser une grille spatiale fondée sur un tableau trié par comptage dès que la population dépasse quelques milliers de boids. `FlatGridParallel` réduit le coût CPU d'un facteur 60,2 à 10 000 boids et conserve 21,618 ms à 100 000 boids. Cette structure supprime les allocations par cellule et améliore la localité mémoire par rapport aux listes dynamiques de `SpatialParition`.
+
+5. Ne pas déduire le gain de framerate du seul temps de simulation. À 100 000 boids, `FlatGridParallel` utilise 21,618 ms de CPU mais la trame dure 105,846 ms à cause du rendu. Toute optimisation du calcul en dessous de ce plancher GPU n'améliore pas le framerate.
+
+6. Réserver `GPUCompute` aux situations où le thread CPU est le facteur limitant et où le GPU dispose d'une marge. Sur la GTX 970 à 100 000 boids, le mode GPU ajoute 15,188 ms de calcul GPU à une trame déjà limitée par le rendu et réduit le framerate par rapport à `FlatGrid` et `FlatGridParallel`. À 10 000 boids, les temps de trame des modes avancés sont pratiquement identiques.
+
+7. Mesurer systématiquement le temps CPU du chemin de simulation, le temps GPU de la simulation, le temps GPU de la trame et le temps de trame complet. Ces quatre indicateurs permettent de distinguer un gain de calcul d'un gain réel sur le framerate.
+
+8. Conserver une architecture séparant la simulation, la configuration et le rendu. Le partage de `FBoidsGridConfig` entre CPU et GPU, la centralisation de la configuration dans `FBoidsRuntimeConfig`, l'usage d'instances de maillage et la réutilisation des tampons de grille limitent les divergences de comportement et les coûts d'allocation.
+
+## Aller plus loin
+
+1. Évaluer le framework Mass. Une implantation sous forme d'entités et de processeurs Mass permettrait de comparer l'approche tableau actuelle à une architecture orientée données du moteur, avec gestion de foule et traitement par lots.
+
+2. Remplacer la grille uniforme par un octree ou une grille hiérarchique. La grille actuelle est bornée à 128 cellules par axe et devient moins efficace lorsque la distribution des boids est très hétérogène. Une structure adaptative réduirait le nombre de cellules vides dans les zones denses ou étendues.
+
+3. Paralléliser la construction de la grille CPU. Dans `FlatGridParallel`, le comptage, la somme préfixe, la répartition et la copie triée restent séquentiels. Une somme préfixe parallèle et une répartition par blocs pourraient réduire la part séquentielle à forte population.
+
+4. Profiler le rendu des instances. À 100 000 boids, le temps GPU total atteint 104,502 ms en `FlatGridParallel` et 117,811 ms en `GPUCompute`, alors que la simulation représente une part réduite de ce temps. Il faut analyser le coût du rendu des instances, de la mise à jour des transformations, des matériaux et des passes de post-traitement pour identifier le goulot réel.
+
+5. Supprimer le readback complet des positions pour le rendu GPU. Le mode actuel récupère chaque trame les états des boids pour mettre à jour le composant d'instances. Une représentation directement consommée par le pipeline de rendu, par exemple des instances mises à jour sur GPU ou une étape de vertex dédiée, éviterait ce transfert et la reconstruction des transformations côté CPU.
+
+6. Répéter les campagnes de mesure sur plusieurs exécutions, avec un ordre de modes aléarisé ou intercalé, et ajouter les intervalles de confiance. Tester également la sensibilité aux paramètres de voisinage, à la taille du monde, au nombre de coeurs et au modèle de carte graphique.
+
+7. Valider la parité fonctionnelle entre CPU et GPU. Les deux chemins partagent les mêmes règles, mais les mises à jour en place de `Sequential` et de `SpatialParition` diffèrent des mises à jour différées des autres modes. Une comparaison de trajectoires sur des graines aléatoires fixées préciserait l'effet de ces différences.
+
+## Références
+
+[1] C. W. Reynolds, "Flocks, herds and schools: A distributed behavioral model", ACM SIGGRAPH Computer Graphics, vol. 21, no. 4, p. 25-34, juillet 1987.
+
+[2] M. McCool, J. Reinders, and A. Robison, "Structured Parallel Programming: Patterns for Efficient Computation", San Francisco, CA, USA: Morgan Kaufmann, 2012.
+
+[3] R. Nystrom, "Game Programming Patterns", Seattle, WA, USA: Genever Benning, 2014.
+
+[4] B. Zhou and S. Zhou, "Parallel simulation of group behaviors", Proceedings of the 2004 Winter Simulation Conference, 2004.
+
+[5] M. Marzolla and G. D'Angelo, "Parallel Sort-Based Matching for Data Distribution Management on Shared-Memory Multiprocessors", mars 2017.
+
+[6] M. Marzolla, G. D'Angelo, and M. Mandrioli, "A Parallel Data Distribution Management Algorithm", Proceedings of International Symposium on Distributed Simulation and Real Time Applications, septembre 2013.
+
+[7] D. P. B. Joselli, F. R. Z. Neto, C. R. Rodrigues, R. R. Tozour, and E. W. Clua, "A Flocking Boids Simulation and Optimization Structure for Mobile Multicore Architectures", Proceedings of SBGames 2012, 2012.
+
+[8] U. Erra, R. De Chiara, V. Scarano, and M. Tatafiore, "Massive Simulation Using GPU of a Distributed Behavioral Model of a Flock with Obstacle Avoidance", Euro-Par 2004 Parallel Processing Workshops, p. 233-240, 2004.
+
+[9] A. R. Silva, W. S. Lages, and L. Chaimowicz, "Improving Boids Algorithm in GPU Using Estimated Self Occlusion", Proceedings of SBGames 2008, 2008.
+
+[10] V. Tomáš, "flocking.cpp: Implementation of Boids on CPU and GPU Using Compute Shaders", https://github.com/notlikely/flocking.cpp, 2020.
