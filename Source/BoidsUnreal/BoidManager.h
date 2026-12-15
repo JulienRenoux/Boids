@@ -11,7 +11,7 @@
 
 #include "BoidManager.generated.h"
 
-class ABoidsGPUVisualizer;
+class ABoidsInstancedVisualizer;
 class ABoidsWorld;
 class FBoidsGPUSim;
 
@@ -53,9 +53,7 @@ class UBoidManager : public UTickableWorldSubsystem
     void SyncCPUSimulationParameters();
     void StartGPUComputeSimulation();
     void StopGPUComputeSimulation();
-    void UpdateGPUComputeVisualizer();
     FBoidsSimParams BuildGPUComputeParams(float DeltaTime);
-    void UpdateCPUVisualizer();
     void DestroyAllCPUBoids();
     void EnsureCPUBoidCount();
 
@@ -99,16 +97,7 @@ class UBoidManager : public UTickableWorldSubsystem
     TArray<FBoidGPUData> GPUComputeStates;
 
     UPROPERTY(Transient)
-    TObjectPtr<ABoidsGPUVisualizer> GPUComputeVisualizer;
-
-    UPROPERTY(Transient)
-    TObjectPtr<ABoidsGPUVisualizer> CPUVisualizer;
-
-    FVector CPUMeshScale = FVector::OneVector;
-    FQuat CPUMeshOrientation = FQuat::Identity;
-
-    FVector GPUComputeMeshScale = FVector::OneVector;
-    FQuat GPUComputeMeshOrientation = FQuat::Identity;
+    TObjectPtr<ABoidsInstancedVisualizer> Visualizer;
     double GPUComputeLastTimeMs = 0.0;
     int32 GPUComputeLastBoidCount = INDEX_NONE;
     FBox GPUComputeLastBounds = FBox(ForceInit);

@@ -2,7 +2,7 @@
 #include "BoidsCPUSimulation.h"
 
 #include "Async/ParallelFor.h"
-#include "BoidsGPUVisualizer.h"
+#include "BoidsInstancedVisualizer.h"
 #include "BoidsGPUSim.h"
 #include "BoidsWorld.h"
 #include "BoidsSettings.h"
@@ -64,6 +64,11 @@ void UBoidManager::Deinitialize()
 {
     DestroyAllCPUBoids();
     StopGPUComputeSimulation();
+    if(Visualizer)
+    {
+        Visualizer->Destroy();
+        Visualizer = nullptr;
+    }
     Super::Deinitialize();
 }
 
@@ -155,7 +160,10 @@ void UBoidManager::Tick(float DeltaTime)
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
         {
             SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
-            UpdateGPUComputeVisualizer();
+            if(Visualizer)
+            {
+                Visualizer->UpdateFromGPUStates(GPUComputeStates, CachedWorldCenter);
+            }
         }
 
         FinishCPUBoids();
@@ -167,7 +175,11 @@ void UBoidManager::Tick(float DeltaTime)
 
     {
         SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
-        UpdateCPUVisualizer();
+        if(Visualizer)
+        {
+            Visualizer->UpdateFromWorldStates(
+                CPUSimulation.GetPositions(), CPUSimulation.GetVelocities());
+        }
     }
 
     FinishCPUBoids();
@@ -272,79 +284,6 @@ void UBoidManager::DrawGridDebug()
     }
 }
 
-namespace
-{
-    /** BP_Boid's visible mesh lives on the SCS component named VisualMesh; the
-     *  inherited MeshComponent can be empty, so prefer the named component. */
-    const UStaticMeshComponent* FindBoidVisualComponent(const ABoid* BoidCDO)
-    {
-        if(!BoidCDO)
-        {
-            return nullptr;
-        }
-
-        TArray<UStaticMeshComponent*> MeshComponents;
-        BoidCDO->GetComponents<UStaticMeshComponent>(MeshComponents);
-
-        for(const UStaticMeshComponent* Candidate : MeshComponents)
-        {
-            if(Candidate && Candidate->GetStaticMesh() && Candidate->GetFName() == TEXT("VisualMesh"))
-            {
-                return Candidate;
-            }
-        }
-
-        for(const UStaticMeshComponent* Candidate : MeshComponents)
-        {
-            if(Candidate && Candidate->GetStaticMesh())
-            {
-                return Candidate;
-            }
-        }
-
-        if(const UStaticMeshComponent* Fallback = BoidCDO->FindComponentByClass<UStaticMeshComponent>())
-        {
-            if(Fallback->GetStaticMesh())
-            {
-                return Fallback;
-            }
-        }
-
-        return nullptr;
-    }
-
-    struct FBoidVisualInfo
-    {
-        UStaticMesh* Mesh = nullptr;
-        UMaterialInterface* Material = nullptr;
-        FVector MeshScale = FVector::OneVector;
-        FQuat MeshOrientation = FQuat::Identity;
-    };
-
-    FBoidVisualInfo ResolveBoidVisualInfo(UClass* BoidClass)
-    {
-        FBoidVisualInfo Info;
-        Info.Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
-
-        if(BoidClass && BoidClass != ABoid::StaticClass())
-        {
-            if(const ABoid* BoidCDO = Cast<ABoid>(BoidClass->GetDefaultObject()))
-            {
-                if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
-                {
-                    Info.Mesh = VisualComponent->GetStaticMesh();
-                    Info.MeshScale = VisualComponent->GetRelativeScale3D();
-                    Info.MeshOrientation = VisualComponent->GetRelativeTransform().GetRotation();
-                    Info.Material = VisualComponent->GetMaterial(0);
-                }
-            }
-        }
-
-        return Info;
-    }
-
-}
-
 void UBoidManager::SyncCPUSimulationParameters()
 {
     FBoidsCPUSimulation::FParameters Parameters;
@@ -394,15 +333,9 @@ void UBoidManager::StartGPUComputeSimulation()
         return;
     }
 
-    // Same visual as the CPU modes: BP_Boid's mesh/material/scale when
-    // available, otherwise the engine cone.
-    const FBoidVisualInfo VisualInfo = ResolveBoidVisualInfo(BoidClassToSpawn.Get());
-    UStaticMesh* Mesh = VisualInfo.Mesh;
-    UMaterialInterface* Material = VisualInfo.Material;
-    FVector MeshScale = VisualInfo.MeshScale;
-    FQuat MeshOrientation = VisualInfo.MeshOrientation;
+    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(BoidClassToSpawn.Get());
 
-    if(!Mesh)
+    if(!VisualInfo.Mesh)
     {
         UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: no mesh available for the GPU compute boids."));
         return;
@@ -410,25 +343,23 @@ void UBoidManager::StartGPUComputeSimulation()
 
     UE_LOG(LogTemp, Display,
         TEXT("BoidsSettings: GPU compute visual mesh '%s', material '%s', scale %s, orientation %s."),
-        *GetNameSafe(Mesh),
-        *GetNameSafe(Material),
-        *MeshScale.ToString(),
-        *MeshOrientation.Rotator().ToString());
+        *GetNameSafe(VisualInfo.Mesh),
+        *GetNameSafe(VisualInfo.Material),
+        *VisualInfo.MeshScale.ToString(),
+        *VisualInfo.MeshOrientation.Rotator().ToString());
 
-    if(!GPUComputeVisualizer)
+    if(!Visualizer)
     {
-        GPUComputeVisualizer = World->SpawnActor<ABoidsGPUVisualizer>();
-        if(!GPUComputeVisualizer)
+        Visualizer = World->SpawnActor<ABoidsInstancedVisualizer>();
+        if(!Visualizer)
         {
-            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the GPU compute visualizer."));
+            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the visualizer."));
             return;
         }
     }
 
     const FVector Center = CachedWorldBounds.GetCenter();
     GPUComputeStates.SetNumUninitialized(BoidsToSpawn);
-    TArray<FTransform> InitialTransforms;
-    InitialTransforms.SetNumUninitialized(BoidsToSpawn);
 
     for(int32 Index = 0; Index < BoidsToSpawn; ++Index)
     {
@@ -446,18 +377,12 @@ void UBoidManager::StartGPUComputeSimulation()
             static_cast<float>(Velocity.Y),
             static_cast<float>(Velocity.Z),
             0.f);
-
-        InitialTransforms[Index] = FTransform(
-            Velocity.Rotation().Quaternion() * MeshOrientation, Position, MeshScale);
     }
 
-    GPUComputeMeshScale = MeshScale;
-    GPUComputeMeshOrientation = MeshOrientation;
     GPUComputeFrameIndex = 0;
     GPUComputeSim = MakeShared<FBoidsGPUSim>();
     GPUComputeSim->Initialize(static_cast<uint32>(BoidsToSpawn), GPUComputeStates);
-
-    GPUComputeVisualizer->InitializeInstances(Mesh, Material, BoidsToSpawn, InitialTransforms);
+    Visualizer->InitializeFromGPUStates(VisualInfo, GPUComputeStates, Center);
 
     GPUComputeLastBoidCount = BoidsToSpawn;
     GPUComputeLastBounds = CachedWorldBounds;
@@ -485,10 +410,9 @@ void UBoidManager::StopGPUComputeSimulation()
         GPUComputeSim.Reset();
     }
 
-    if(GPUComputeVisualizer)
+    if(Visualizer)
     {
-        GPUComputeVisualizer->Destroy();
-        GPUComputeVisualizer = nullptr;
+        Visualizer->ClearInstances();
     }
 
     GPUComputeStates.Reset();
@@ -558,74 +482,12 @@ FBoidsSimParams UBoidManager::BuildGPUComputeParams(float DeltaTime)
     return Params;
 }
 
-void UBoidManager::UpdateGPUComputeVisualizer()
-{
-    if(!GPUComputeVisualizer || GPUComputeStates.Num() == 0)
-    {
-        return;
-    }
-
-    TArray<FTransform> Transforms;
-    Transforms.SetNumUninitialized(GPUComputeStates.Num());
-
-    for(int32 Index = 0; Index < GPUComputeStates.Num(); ++Index)
-    {
-        const FBoidGPUData& State = GPUComputeStates[Index];
-        const FVector Position = CachedWorldCenter + FVector(
-            static_cast<double>(State.Position.X),
-            static_cast<double>(State.Position.Y),
-            static_cast<double>(State.Position.Z));
-        const FVector Velocity(
-            static_cast<double>(State.Velocity.X),
-            static_cast<double>(State.Velocity.Y),
-            static_cast<double>(State.Velocity.Z));
-
-        const FVector Direction = Velocity.GetSafeNormal();
-        const FQuat Rotation = Direction.IsNearlyZero()
-            ? GPUComputeMeshOrientation
-            : FRotationMatrix::MakeFromX(Direction).ToQuat() * GPUComputeMeshOrientation;
-
-        Transforms[Index] = FTransform(Rotation, Position, GPUComputeMeshScale);
-    }
-
-    GPUComputeVisualizer->UpdateInstances(Transforms);
-}
-
-void UBoidManager::UpdateCPUVisualizer()
-{
-    if(!CPUVisualizer || CPUSimulation.Num() == 0)
-    {
-        return;
-    }
-
-    const TArray<FVector>& Positions = CPUSimulation.GetPositions();
-    const TArray<FVector>& Velocities = CPUSimulation.GetVelocities();
-    TArray<FTransform> Transforms;
-    Transforms.SetNumUninitialized(Positions.Num());
-
-    for(int32 Index = 0; Index < Positions.Num(); ++Index)
-    {
-        const FVector Direction = Velocities[Index].GetSafeNormal();
-        const FQuat Rotation = Direction.IsNearlyZero()
-            ? CPUMeshOrientation
-            : FRotationMatrix::MakeFromX(Direction).ToQuat() * CPUMeshOrientation;
-
-        Transforms[Index] = FTransform(Rotation, Positions[Index], CPUMeshScale);
-    }
-
-    CPUVisualizer->UpdateInstances(Transforms);
-}
-
 void UBoidManager::DestroyAllCPUBoids()
 {
     CPUSimulation.Reset();
-    CPUMeshScale = FVector::OneVector;
-    CPUMeshOrientation = FQuat::Identity;
-
-    if(CPUVisualizer)
+    if(Visualizer)
     {
-        CPUVisualizer->Destroy();
-        CPUVisualizer = nullptr;
+        Visualizer->ClearInstances();
     }
 
     // Copy first: DestroyActor -> EndPlay -> RemoveBoid mutates Boids.
@@ -669,13 +531,12 @@ void UBoidManager::EnsureCPUBoidCount()
     const int32 TargetCount = FMath::Max(0, BoidsToSpawn);
     CPUSimulation.Resize(TargetCount, CachedWorldBounds, VMin);
 
-    const FBoidVisualInfo VisualInfo = ResolveBoidVisualInfo(BoidClassToSpawn.Get());
+    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(BoidClassToSpawn.Get());
     if(TargetCount == 0)
     {
-        if(CPUVisualizer)
+        if(Visualizer)
         {
-            CPUVisualizer->InitializeInstances(
-                VisualInfo.Mesh, VisualInfo.Material, 0, TArray<FTransform>());
+            Visualizer->ClearInstances();
         }
         return;
     }
@@ -686,34 +547,18 @@ void UBoidManager::EnsureCPUBoidCount()
         return;
     }
 
-    if(!CPUVisualizer)
+    if(!Visualizer)
     {
-        CPUVisualizer = World->SpawnActor<ABoidsGPUVisualizer>();
-        if(!CPUVisualizer)
+        Visualizer = World->SpawnActor<ABoidsInstancedVisualizer>();
+        if(!Visualizer)
         {
-            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the CPU visualizer."));
+            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the visualizer."));
             return;
         }
     }
 
-    CPUMeshScale = VisualInfo.MeshScale;
-    CPUMeshOrientation = VisualInfo.MeshOrientation;
-
-    TArray<FTransform> InitialTransforms;
-    InitialTransforms.SetNumUninitialized(TargetCount);
-
-    const TArray<FVector>& Positions = CPUSimulation.GetPositions();
-    const TArray<FVector>& Velocities = CPUSimulation.GetVelocities();
-    for(int32 Index = 0; Index < TargetCount; ++Index)
-    {
-        InitialTransforms[Index] = FTransform(
-            Velocities[Index].Rotation().Quaternion() * CPUMeshOrientation,
-            Positions[Index],
-            CPUMeshScale);
-    }
-
-    CPUVisualizer->InitializeInstances(
-        VisualInfo.Mesh, VisualInfo.Material, TargetCount, InitialTransforms);
+    Visualizer->InitializeFromWorldStates(
+        VisualInfo, CPUSimulation.GetPositions(), CPUSimulation.GetVelocities());
 }
 
 bool UBoidManager::ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCount)
@@ -760,10 +605,10 @@ bool UBoidManager::IsSimulationReady() const
 
     if(WorkMode == EBoidsWorkMode::GPUCompute)
     {
-        return GPUComputeSim.IsValid() && GPUComputeStates.Num() == BoidsToSpawn;
+        return GPUComputeSim.IsValid() && GPUComputeStates.Num() == BoidsToSpawn && Visualizer != nullptr;
     }
 
-    return CPUSimulation.Num() == BoidsToSpawn && CPUVisualizer != nullptr;
+    return CPUSimulation.Num() == BoidsToSpawn && Visualizer != nullptr;
 }
 
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
