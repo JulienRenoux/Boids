@@ -1,6 +1,7 @@
 #include "BoidsGPUSim.h"
 
 #include "BoidsSimShaders.h"
+#include "BoidsGPUTimer.h"
 #include "DynamicRHI.h"
 #include "GlobalShader.h"
 #include "RenderGraphBuilder.h"
@@ -10,11 +11,69 @@
 #include "RHIGPUReadback.h"
 #include "RHIGlobals.h"
 
+namespace
+{
+    struct FBoidsGridDispatchParams
+    {
+        uint32 BoidCount = 0;
+        uint32 GridSize = 1;
+        float GridCellSize = 1.f;
+        FVector3f GridMin = FVector3f::ZeroVector;
+        uint32 GridCellCount = 1;
+        uint32 ScanBlockCount = 1;
+    };
+
+    FBoidsGridDispatchParams MakeGridDispatchParams(const FBoidsSimParams& Params, uint32 InNumBoids)
+    {
+        FBoidsGridDispatchParams Grid;
+        Grid.BoidCount = InNumBoids;
+        Grid.GridSize = FMath::Max(1u, Params.GridSize);
+        Grid.GridCellSize = Params.GridCellSize;
+        Grid.GridMin = Params.GridMin;
+        Grid.GridCellCount = FMath::Max(1u, Params.GridCellCount);
+        Grid.ScanBlockCount = (Grid.GridCellCount + 255u) / 256u;
+        return Grid;
+    }
+
+    void FillGridLookupParameters(FBoidsGridCountCS::FParameters& Out, const FBoidsGridDispatchParams& Grid)
+    {
+        Out.BoidCount = Grid.BoidCount;
+        Out.GridSize = Grid.GridSize;
+        Out.GridCellSize = Grid.GridCellSize;
+        Out.GridMin = Grid.GridMin;
+    }
+
+    void FillGridLookupParameters(FBoidsGridScatterCS::FParameters& Out, const FBoidsGridDispatchParams& Grid)
+    {
+        Out.BoidCount = Grid.BoidCount;
+        Out.GridSize = Grid.GridSize;
+        Out.GridCellSize = Grid.GridCellSize;
+        Out.GridMin = Grid.GridMin;
+    }
+
+    void FillGridSimulationParameters(FBoidsGridComputeCS::FParameters& Out, const FBoidsSimParams& Params, const FBoidsGridDispatchParams& Grid)
+    {
+        Out.BoidCount = Params.BoidCount;
+        Out.FrameIndex = Params.FrameIndex;
+        Out.DeltaTime = Params.DeltaTime;
+        Out.Extent = Params.Extent;
+        Out.VMin = Params.VMin;
+        Out.VMax = Params.VMax;
+        Out.SqrNeighbourDistance = Params.SqrNeighbourDistance;
+        Out.SqrEdgeBuffer = Params.SqrEdgeBuffer;
+        Out.SeparationWeight = Params.SeparationWeight;
+        Out.AlignmentWeight = Params.AlignmentWeight;
+        Out.CohesionWeight = Params.CohesionWeight;
+        Out.GridSize = Grid.GridSize;
+        Out.GridCellSize = Grid.GridCellSize;
+        Out.GridMin = Grid.GridMin;
+    }
+}
+
 struct FBoidsGPUSim::FState
 {
     static constexpr int32 NumStateBuffers = 3;
     static constexpr int32 NumReadbackBuffers = 3;
-    static constexpr int32 NumTimingSlots = 4;
 
     /** Persistent double/triple-buffered simulation state. */
     TRefCountPtr<FRDGPooledBuffer> StateBuffers[NumStateBuffers];
@@ -38,29 +97,21 @@ struct FBoidsGPUSim::FState
     TArray<FBoidGPUData> Latest;
     bool bHasNewData = false;
 
-    struct FGPUTimingSlot
-    {
-        FRHIPooledRenderQuery StartQuery;
-        FRHIPooledRenderQuery EndQuery;
-        FGraphEventRef Fence;
-        bool bPending = false;
-    };
+    FBoidsGPUTimer GPUTimer;
 
-    FRenderQueryPoolRHIRef TimingQueryPool;
-    TArray<FGPUTimingSlot> TimingSlots;
-    int32 NextTimingSlot = 0;
-
-    FCriticalSection TimingMutex;
-    double LatestGPUTimeMs = 0.0;
-    bool bHasNewGPUTime = false;
+    /** Persistent spatial-grid buffers reused across frames. */
+    TRefCountPtr<FRDGPooledBuffer> GridCellStartsBuffer;
+    TRefCountPtr<FRDGPooledBuffer> GridCursorsBuffer;
+    TRefCountPtr<FRDGPooledBuffer> GridBlockTotalsBuffer;
+    TRefCountPtr<FRDGPooledBuffer> GridSortedIndicesBuffer;
+    TRefCountPtr<FRDGPooledBuffer> GridSortedBoidsBuffer;
+    uint32 GridBufferCellCount = 0;
+    uint32 GridBufferBoidCount = 0;
 
     void CreateResources(FRHICommandListImmediate& RHICmdList, const TArray<FBoidGPUData>& InitialStates, bool bIsReset);
     void RunFrame(FRHICommandListImmediate& RHICmdList, const FBoidsSimParams& Params);
     void PollReadbacks();
-    void PollGPUTimings();
-    void ResetGPUTimings();
-    FGPUTimingSlot* GetFreeTimingSlot();
-    bool ConsumeGPUTimeMs(double& OutTimeMs);
+    void EnsureGridBuffers(FRHICommandListImmediate& RHICmdList, uint32 GridCellCount);
     void ReleaseResources();
 };
 
@@ -82,7 +133,7 @@ void FBoidsGPUSim::FState::CreateResources(
         Generation = 0;
     }
 
-    ResetGPUTimings();
+    GPUTimer.Initialize();
 
     // Drop pending readbacks and previous state. RHI resources are ref-counted,
     // so copies already in flight keep their staging buffers alive.
@@ -94,6 +145,14 @@ void FBoidsGPUSim::FState::CreateResources(
         Buffer = nullptr;
     }
 
+    GridCellStartsBuffer = nullptr;
+    GridCursorsBuffer = nullptr;
+    GridBlockTotalsBuffer = nullptr;
+    GridSortedIndicesBuffer = nullptr;
+    GridSortedBoidsBuffer = nullptr;
+    GridBufferCellCount = 0;
+    GridBufferBoidCount = 0;
+
     {
         FScopeLock Lock(&LatestMutex);
         Latest.Reset();
@@ -103,13 +162,6 @@ void FBoidsGPUSim::FState::CreateResources(
     if (NumBoids == 0)
     {
         return;
-    }
-
-    if (GSupportsTimestampRenderQueries)
-    {
-        TimingQueryPool = RHICreateRenderQueryPool(RQT_AbsoluteTime, NumTimingSlots * 2);
-        TimingSlots.SetNum(NumTimingSlots);
-        NextTimingSlot = 0;
     }
 
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSimInit"));
@@ -124,144 +176,51 @@ void FBoidsGPUSim::FState::CreateResources(
     GraphBuilder.Execute();
 }
 
-void FBoidsGPUSim::FState::PollGPUTimings()
+void FBoidsGPUSim::FState::EnsureGridBuffers(FRHICommandListImmediate& RHICmdList, uint32 GridCellCount)
 {
-    for (FGPUTimingSlot& Slot : TimingSlots)
+    const uint32 ScanBlockCount = (GridCellCount + 255u) / 256u;
+    if (GridCellStartsBuffer.IsValid()
+        && GridCursorsBuffer.IsValid()
+        && GridBlockTotalsBuffer.IsValid()
+        && GridSortedIndicesBuffer.IsValid()
+        && GridSortedBoidsBuffer.IsValid()
+        && GridBufferCellCount == GridCellCount
+        && GridBufferBoidCount == NumBoids)
     {
-        if (!Slot.bPending)
-        {
-            continue;
-        }
-
-        if (Slot.Fence.IsValid() && !Slot.Fence->IsComplete())
-        {
-            continue;
-        }
-
-        uint64 Begin = 0;
-        uint64 End = 0;
-        if (!RHIGetRenderQueryResult(Slot.StartQuery.GetQuery(), Begin, /*bWait=*/false)
-            || !RHIGetRenderQueryResult(Slot.EndQuery.GetQuery(), End, /*bWait=*/false))
-        {
-            continue;
-        }
-
-        double TimeMs = 0.0;
-        if (End >= Begin)
-        {
-            const double QueryDelta = static_cast<double>(End - Begin);
-            const bool bIsVulkan = GDynamicRHI
-                && FCString::Stricmp(GDynamicRHI->GetName(), TEXT("Vulkan")) == 0;
-            if (bIsVulkan && End > 0)
-            {
-                // This engine's Vulkan path stores calibrated CPU-timeline ticks in
-                // the query result before RHIGetRenderQueryResult rescales it as if
-                // it were a raw GPU timestamp.
-                const double CPUCyclesPerQueryUnit =
-                    static_cast<double>(FPlatformTime::Cycles64()) / static_cast<double>(End);
-                if (CPUCyclesPerQueryUnit > 100.0)
-                {
-                    TimeMs = QueryDelta * CPUCyclesPerQueryUnit
-                        * FPlatformTime::GetSecondsPerCycle64() * 1000.0;
-                }
-                else
-                {
-                    TimeMs = QueryDelta / 1000.0;
-                }
-            }
-            else
-            {
-                TimeMs = QueryDelta / 1000.0;
-            }
-        }
-        {
-            FScopeLock Lock(&TimingMutex);
-            LatestGPUTimeMs = TimeMs;
-            bHasNewGPUTime = true;
-        }
-
-        Slot.bPending = false;
-        Slot.Fence = nullptr;
-    }
-}
-
-void FBoidsGPUSim::FState::ResetGPUTimings()
-{
-    for (FGPUTimingSlot& Slot : TimingSlots)
-    {
-        if (!Slot.bPending)
-        {
-            continue;
-        }
-
-        if (Slot.Fence.IsValid() && !Slot.Fence->IsComplete())
-        {
-            FRHICommandListExecutor::WaitOnRHIThreadFence(Slot.Fence);
-        }
-
-        uint64 Ignored = 0;
-        if (Slot.StartQuery.IsValid())
-        {
-            RHIGetRenderQueryResult(Slot.StartQuery.GetQuery(), Ignored, /*bWait=*/true);
-        }
-        if (Slot.EndQuery.IsValid())
-        {
-            RHIGetRenderQueryResult(Slot.EndQuery.GetQuery(), Ignored, /*bWait=*/true);
-        }
-        Slot.bPending = false;
-        Slot.Fence = nullptr;
+        return;
     }
 
-    TimingSlots.Reset();
-    TimingQueryPool = nullptr;
-    NextTimingSlot = 0;
+    GridCellStartsBuffer = nullptr;
+    GridCursorsBuffer = nullptr;
+    GridBlockTotalsBuffer = nullptr;
+    GridSortedIndicesBuffer = nullptr;
+    GridSortedBoidsBuffer = nullptr;
+    GridBufferCellCount = GridCellCount;
+    GridBufferBoidCount = NumBoids;
 
-    {
-        FScopeLock Lock(&TimingMutex);
-        LatestGPUTimeMs = 0.0;
-        bHasNewGPUTime = false;
-    }
-}
+    FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsGridBuffersInit"));
+    FRDGBufferRef CellStarts = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount + 1u),
+        TEXT("Boids.GridCellStarts"));
+    FRDGBufferRef Cursors = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount),
+        TEXT("Boids.GridCursors"));
+    FRDGBufferRef BlockTotals = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), ScanBlockCount),
+        TEXT("Boids.GridBlockTotals"));
+    FRDGBufferRef SortedIndices = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumBoids),
+        TEXT("Boids.GridSortedIndices"));
+    FRDGBufferRef SortedBoids = GraphBuilder.CreateBuffer(
+        FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
+        TEXT("Boids.GridSortedBoids"));
 
-FBoidsGPUSim::FState::FGPUTimingSlot* FBoidsGPUSim::FState::GetFreeTimingSlot()
-{
-    if (!TimingQueryPool.IsValid() || TimingSlots.Num() == 0)
-    {
-        return nullptr;
-    }
-
-    for (int32 Offset = 0; Offset < NumTimingSlots; ++Offset)
-    {
-        const int32 Index = (NextTimingSlot + Offset) % NumTimingSlots;
-        FGPUTimingSlot& Slot = TimingSlots[Index];
-        if (Slot.bPending)
-        {
-            continue;
-        }
-
-        if (!Slot.StartQuery.IsValid())
-        {
-            Slot.StartQuery = TimingQueryPool->AllocateQuery();
-            Slot.EndQuery = TimingQueryPool->AllocateQuery();
-        }
-        NextTimingSlot = (Index + 1) % NumTimingSlots;
-        return &Slot;
-    }
-
-    return nullptr;
-}
-
-bool FBoidsGPUSim::FState::ConsumeGPUTimeMs(double& OutTimeMs)
-{
-    FScopeLock Lock(&TimingMutex);
-    if (!bHasNewGPUTime)
-    {
-        return false;
-    }
-
-    OutTimeMs = LatestGPUTimeMs;
-    bHasNewGPUTime = false;
-    return true;
+    GraphBuilder.QueueBufferExtraction(CellStarts, &GridCellStartsBuffer);
+    GraphBuilder.QueueBufferExtraction(Cursors, &GridCursorsBuffer);
+    GraphBuilder.QueueBufferExtraction(BlockTotals, &GridBlockTotalsBuffer);
+    GraphBuilder.QueueBufferExtraction(SortedIndices, &GridSortedIndicesBuffer);
+    GraphBuilder.QueueBufferExtraction(SortedBoids, &GridSortedBoidsBuffer);
+    GraphBuilder.Execute();
 }
 
 void FBoidsGPUSim::FState::PollReadbacks()
@@ -302,7 +261,12 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
     }
 
     PollReadbacks();
-    PollGPUTimings();
+
+    const FBoidsGridDispatchParams Grid = MakeGridDispatchParams(Params, NumBoids);
+
+    // Persistent spatial-grid buffers: allocate them once and reuse them
+    // across frames instead of creating transient RDG buffers every frame.
+    EnsureGridBuffers(RHICmdList, Grid.GridCellCount);
 
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSim"));
 
@@ -310,31 +274,16 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
     // the next, then swap. No per-frame transient state buffer allocation.
     FRDGBufferRef InBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[ReadIndex]);
     FRDGBufferRef OutBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[WriteIndex]);
-
-    const uint32 GridCellCount = FMath::Max(1u, Params.GridCellCount);
-    const uint32 GridSize = FMath::Max(1u, Params.GridSize);
-    const uint32 ScanBlockCount = (GridCellCount + 255u) / 256u;
-
-    FRDGBufferRef CellStartsBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount + 1u),
-        TEXT("Boids.GridCellStarts"));
-    FRDGBufferRef CursorsBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount),
-        TEXT("Boids.GridCursors"));
-    FRDGBufferRef BlockTotalsBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), ScanBlockCount),
-        TEXT("Boids.GridBlockTotals"));
-    FRDGBufferRef SortedIndicesBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumBoids),
-        TEXT("Boids.GridSortedIndices"));
-    FRDGBufferRef SortedBoidsBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
-        TEXT("Boids.GridSortedBoids"));
+    FRDGBufferRef CellStartsBuffer = GraphBuilder.RegisterExternalBuffer(GridCellStartsBuffer);
+    FRDGBufferRef CursorsBuffer = GraphBuilder.RegisterExternalBuffer(GridCursorsBuffer);
+    FRDGBufferRef BlockTotalsBuffer = GraphBuilder.RegisterExternalBuffer(GridBlockTotalsBuffer);
+    FRDGBufferRef SortedIndicesBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedIndicesBuffer);
+    FRDGBufferRef SortedBoidsBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedBoidsBuffer);
 
     {
         FBoidsGridClearCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridClearCS::FParameters>();
-        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->GridCellCount = Grid.GridCellCount;
         PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
         PassParameters->Cursors = GraphBuilder.CreateUAV(CursorsBuffer);
 
@@ -344,16 +293,13 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridClear"),
             Shader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount + 1u), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.GridCellCount + 1u), 256));
     }
 
     {
         FBoidsGridCountCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridCountCS::FParameters>();
-        PassParameters->BoidCount = NumBoids;
-        PassParameters->GridSize = GridSize;
-        PassParameters->GridCellSize = Params.GridCellSize;
-        PassParameters->GridMin = Params.GridMin;
+        FillGridLookupParameters(*PassParameters, Grid);
         PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
         PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
 
@@ -363,13 +309,13 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridCount"),
             Shader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.BoidCount), 256));
     }
 
     {
         FBoidsGridScanBlocksCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridScanBlocksCS::FParameters>();
-        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->GridCellCount = Grid.GridCellCount;
         PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
         PassParameters->BlockTotals = GraphBuilder.CreateUAV(BlockTotalsBuffer);
 
@@ -379,13 +325,13 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridScanBlocks"),
             Shader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.GridCellCount), 256));
     }
 
     {
         FBoidsGridScanBlockTotalsCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridScanBlockTotalsCS::FParameters>();
-        PassParameters->GridCellCount = GridCellCount;
+        PassParameters->GridCellCount = Grid.GridCellCount;
         PassParameters->BlockTotals = GraphBuilder.CreateUAV(BlockTotalsBuffer);
 
         TShaderMapRef<FBoidsGridScanBlockTotalsCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
@@ -400,8 +346,8 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
     {
         FBoidsGridAddOffsetsCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridAddOffsetsCS::FParameters>();
-        PassParameters->GridCellCount = GridCellCount;
-        PassParameters->BoidCount = NumBoids;
+        PassParameters->GridCellCount = Grid.GridCellCount;
+        PassParameters->BoidCount = Grid.BoidCount;
         PassParameters->CellStarts = GraphBuilder.CreateUAV(CellStartsBuffer);
         PassParameters->BlockTotalsSRV = GraphBuilder.CreateSRV(BlockTotalsBuffer);
 
@@ -411,16 +357,13 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridAddOffsets"),
             Shader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(GridCellCount), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.GridCellCount), 256));
     }
 
     {
         FBoidsGridScatterCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridScatterCS::FParameters>();
-        PassParameters->BoidCount = NumBoids;
-        PassParameters->GridSize = GridSize;
-        PassParameters->GridCellSize = Params.GridCellSize;
-        PassParameters->GridMin = Params.GridMin;
+        FillGridLookupParameters(*PassParameters, Grid);
         PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
         PassParameters->CellStartsSRV = GraphBuilder.CreateSRV(CellStartsBuffer);
         PassParameters->Cursors = GraphBuilder.CreateUAV(CursorsBuffer);
@@ -433,26 +376,13 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridScatter"),
             Shader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.BoidCount), 256));
     }
 
     {
         FBoidsGridComputeCS::FParameters* PassParameters =
             GraphBuilder.AllocParameters<FBoidsGridComputeCS::FParameters>();
-        PassParameters->BoidCount = Params.BoidCount;
-        PassParameters->FrameIndex = Params.FrameIndex;
-        PassParameters->DeltaTime = Params.DeltaTime;
-        PassParameters->Extent = Params.Extent;
-        PassParameters->VMin = Params.VMin;
-        PassParameters->VMax = Params.VMax;
-        PassParameters->SqrNeighbourDistance = Params.SqrNeighbourDistance;
-        PassParameters->SqrEdgeBuffer = Params.SqrEdgeBuffer;
-        PassParameters->SeparationWeight = Params.SeparationWeight;
-        PassParameters->AlignmentWeight = Params.AlignmentWeight;
-        PassParameters->CohesionWeight = Params.CohesionWeight;
-        PassParameters->GridSize = GridSize;
-        PassParameters->GridCellSize = Params.GridCellSize;
-        PassParameters->GridMin = Params.GridMin;
+        FillGridSimulationParameters(*PassParameters, Params, Grid);
         PassParameters->InBoids = GraphBuilder.CreateSRV(InBuffer);
         PassParameters->CellStartsSRV = GraphBuilder.CreateSRV(CellStartsBuffer);
         PassParameters->SortedIndicesSRV = GraphBuilder.CreateSRV(SortedIndicesBuffer);
@@ -465,7 +395,7 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             RDG_EVENT_NAME("BoidsGridCompute"),
             ComputeShader,
             PassParameters,
-            FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
+            FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.BoidCount), 256));
     }
 
     // Read back the new state if a slot is free. If all slots are busy we skip
@@ -496,18 +426,9 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             NumBoids * static_cast<uint32>(sizeof(FBoidGPUData)));
     }
 
-    if (FGPUTimingSlot* TimingSlot = GetFreeTimingSlot())
-    {
-        RHICmdList.EndRenderQuery(TimingSlot->StartQuery.GetQuery());
-        GraphBuilder.Execute();
-        RHICmdList.EndRenderQuery(TimingSlot->EndQuery.GetQuery());
-        TimingSlot->Fence = RHICmdList.RHIThreadFence();
-        TimingSlot->bPending = true;
-    }
-    else
-    {
-        GraphBuilder.Execute();
-    }
+    const int32 TimingSlot = GPUTimer.BeginQuery(RHICmdList);
+    GraphBuilder.Execute();
+    GPUTimer.EndQuery(RHICmdList, TimingSlot);
 
     ReadIndex = WriteIndex;
     WriteIndex = (WriteIndex + 1) % NumStateBuffers;
@@ -515,13 +436,21 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
 
 void FBoidsGPUSim::FState::ReleaseResources()
 {
-    ResetGPUTimings();
+    GPUTimer.Release();
     Readbacks.Reset();
 
     for (TRefCountPtr<FRDGPooledBuffer>& Buffer : StateBuffers)
     {
         Buffer = nullptr;
     }
+
+    GridCellStartsBuffer = nullptr;
+    GridCursorsBuffer = nullptr;
+    GridBlockTotalsBuffer = nullptr;
+    GridSortedIndicesBuffer = nullptr;
+    GridSortedBoidsBuffer = nullptr;
+    GridBufferCellCount = 0;
+    GridBufferBoidCount = 0;
 
     {
         FScopeLock Lock(&LatestMutex);
@@ -599,7 +528,7 @@ bool FBoidsGPUSim::ConsumeGPUTimeMs(double& OutTimeMs)
         return false;
     }
 
-    return State->ConsumeGPUTimeMs(OutTimeMs);
+    return State->GPUTimer.ConsumeLatestMs(OutTimeMs);
 }
 
 bool FBoidsGPUSim::ConsumeReadback(TArray<FBoidGPUData>& OutStates)
