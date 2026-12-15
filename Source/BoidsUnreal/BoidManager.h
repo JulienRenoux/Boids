@@ -40,6 +40,9 @@ class UBoidManager : public UTickableWorldSubsystem
 
     const FBoidsFrameStats& GetLastFrameStats() const { return LastFrameStats; }
 
+    bool ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCount);
+    bool IsSimulationReady() const;
+
     private:
     struct FBoidGridState
     {

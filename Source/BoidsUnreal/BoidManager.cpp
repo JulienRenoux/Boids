@@ -1504,15 +1504,7 @@ void UBoidManager::BeginNextBenchmarkCase()
     }
 
     const FBenchmarkCase& Case = BenchmarkCases[BenchmarkCaseIndex];
-    if(CachedSettings)
-    {
-        CachedSettings->BoidsToSpawn = Case.BoidCount;
-        CachedSettings->WorkMode = static_cast<EBoidsWorkMode>(Case.ModeIndex);
-        CachedSettings->bShowSpatialPartition = false;
-        StopGPUComputeSimulation();
-        DestroyAllCPUBoids();
-        ApplySettings(CachedSettings);
-    }
+    ApplySimulationConfig(static_cast<EBoidsWorkMode>(Case.ModeIndex), Case.BoidCount);
 
     bBenchmarkMeasuring = false;
     BenchmarkWarmupFrames = 0;
@@ -1593,6 +1585,56 @@ void UBoidManager::TickBenchmark()
 
         BeginNextBenchmarkCase();
     }
+}
+
+bool UBoidManager::ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCount)
+{
+    if(!WorldBoundaries || InBoidCount <= 0)
+    {
+        return false;
+    }
+
+    const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
+    WorkMode = WorkModeOverride >= 0
+        ? static_cast<EBoidsWorkMode>(FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)))
+        : InMode;
+    BoidsToSpawn = InBoidCount;
+    bShowSpatialPartition = false;
+
+    RefreshWorldBounds();
+    if(!CachedWorldBounds.IsValid)
+    {
+        return false;
+    }
+
+    StopGPUComputeSimulation();
+    DestroyAllCPUBoids();
+
+    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    {
+        StartGPUComputeSimulation();
+    }
+    else
+    {
+        EnsureCPUBoidCount();
+    }
+
+    return IsSimulationReady();
+}
+
+bool UBoidManager::IsSimulationReady() const
+{
+    if(!WorldBoundaries || !CachedWorldBounds.IsValid)
+    {
+        return false;
+    }
+
+    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    {
+        return GPUComputeSim.IsValid() && GPUComputeStates.Num() == BoidsToSpawn;
+    }
+
+    return CPUPositions.Num() == BoidsToSpawn && CPUVisualizer != nullptr;
 }
 
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
