@@ -8,7 +8,7 @@ public class BoidsUnreal : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 	
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "Niagara", "RenderCore", "RHI", "BoidsShaders" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "RenderCore", "RHI", "BoidsShaders" });
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
 

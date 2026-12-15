@@ -13,8 +13,6 @@
 class ABoidsGPUVisualizer;
 class ABoidsWorld;
 class FBoidsGPUSim;
-class UNiagaraComponent;
-class UNiagaraSystem;
 
 UCLASS(MinimalAPI)
 class UBoidManager : public UTickableWorldSubsystem
@@ -53,9 +51,6 @@ class UBoidManager : public UTickableWorldSubsystem
     void DrawGridDebug();
 
     void RefreshWorldBounds();
-    void StartGPUSimulation();
-    void StopGPUSimulation();
-    void PushGPUSettings();
     void StartGPUComputeSimulation();
     void StopGPUComputeSimulation();
     void UpdateGPUComputeVisualizer();
@@ -106,21 +101,7 @@ class UBoidManager : public UTickableWorldSubsystem
     UPROPERTY(Transient)
     TObjectPtr<UBoidsSettings> CachedSettings;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UNiagaraComponent> GPUBoidComponent;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UNiagaraSystem> GPUBoidSystem;
-
-    UPROPERTY(Transient)
-    TSoftObjectPtr<UNiagaraSystem> GPUBoidSystemAsset;
-
-    int32 GPULastBoidCount = INDEX_NONE;
-    FBox GPULastBounds = FBox(ForceInit);
-    bool bGPUParamsDirty = false;
-    float GPUSpawnStopTime = 0.f;
-
-    // Hand-written RDG compute simulation (separate from the Niagara path).
+    // Hand-written RDG compute simulation (GPU mode).
     TSharedPtr<FBoidsGPUSim> GPUComputeSim;
     TArray<FBoidGPUData> GPUComputeStates;
 
@@ -128,6 +109,7 @@ class UBoidManager : public UTickableWorldSubsystem
     TObjectPtr<ABoidsGPUVisualizer> GPUComputeVisualizer;
 
     FVector GPUComputeMeshScale = FVector::OneVector;
+    FQuat GPUComputeMeshOrientation = FQuat::Identity;
     int32 GPUComputeLastBoidCount = INDEX_NONE;
     FBox GPUComputeLastBounds = FBox(ForceInit);
     uint32 GPUComputeFrameIndex = 0;

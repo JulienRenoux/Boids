@@ -16,12 +16,6 @@
 #include "Math/Color.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
-#include "NiagaraComponent.h"
-#include "NiagaraEmitterInstance.h"
-#include "NiagaraFunctionLibrary.h"
-#include "NiagaraSystem.h"
-#include "NiagaraSystemInstance.h"
-#include "NiagaraSystemInstanceController.h"
 #include "Stats/Stats.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -67,7 +61,6 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
 
 void UBoidManager::Deinitialize()
 {
-    StopGPUSimulation();
     StopGPUComputeSimulation();
     Super::Deinitialize();
 }
@@ -96,66 +89,6 @@ void UBoidManager::Tick(float DeltaTime)
     }
 
     RefreshWorldBounds();
-
-    if(WorkMode == EBoidsWorkMode::GPU)
-    {
-        if(GPUBoidComponent)
-        {
-            // Spawned during OnWorldBeginPlay, which can run before the world reports
-            // HasBegunPlay(); Activate() is deferred in that case. Retry once the
-            // world is actually running instead of waiting forever.
-            if(GetWorld() && GetWorld()->HasBegunPlay() && !GPUBoidComponent->IsActive())
-            {
-                GPUBoidComponent->Activate();
-            }
-
-            if(GPUSpawnStopTime > 0.f && GetWorld())
-            {
-                const float Now = GetWorld()->GetTimeSeconds();
-                int32 SpawnedParticles = 0;
-                if (FNiagaraSystemInstanceControllerPtr Controller = GPUBoidComponent->GetSystemInstanceController())
-                {
-                    if (FNiagaraSystemInstance* Instance = Controller->GetSystemInstance_Unsafe())
-                    {
-                        for (const FNiagaraEmitterInstanceRef& EmitterInstance : Instance->GetEmitters())
-                        {
-                            SpawnedParticles += EmitterInstance->GetNumParticles();
-                        }
-                    }
-                }
-                const bool bReachedTarget = SpawnedParticles >= BoidsToSpawn;
-                const bool bKeepSpawning = Now < GPUSpawnStopTime && !bReachedTarget;
-                GPUBoidComponent->SetVariableFloat(TEXT("User.SpawnRate"),
-                    bKeepSpawning ? static_cast<float>(BoidsToSpawn) : 0.f);
-                if(!bKeepSpawning)
-                {
-                    GPUSpawnStopTime = 0.f;
-                }
-            }
-
-            // A moved/rescaled volume changes the fixed bounds and the valid spawn
-            // volume. Rebuild once; weight changes are pushed without a reset.
-            if(!GPULastBounds.Equals(CachedWorldBounds))
-            {
-                const FVector Origin = CachedWorldBounds.GetCenter();
-                GPUBoidComponent->SetWorldLocation(Origin);
-                GPUBoidComponent->SetSystemFixedBounds(
-                    FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
-                GPUSpawnStopTime = GetWorld() ? GetWorld()->GetTimeSeconds() + 2.5f : 0.f;
-                PushGPUSettings();
-                GPUBoidComponent->ResetSystem();
-                GPULastBounds = CachedWorldBounds;
-                GPULastBoidCount = BoidsToSpawn;
-                bGPUParamsDirty = false;
-            }
-            else if(bGPUParamsDirty)
-            {
-                PushGPUSettings();
-                bGPUParamsDirty = false;
-            }
-        }
-        return;
-    }
 
     if(WorkMode == EBoidsWorkMode::GPUCompute)
     {
@@ -1011,126 +944,6 @@ void UBoidManager::DrawGridDebug()
     }
 }
 
-void UBoidManager::StartGPUSimulation()
-{
-    if(GPUBoidComponent)
-    {
-        bGPUParamsDirty = true;
-        return;
-    }
-
-    if(!GPUBoidSystem)
-    {
-        GPUBoidSystem = GPUBoidSystemAsset.LoadSynchronous();
-    }
-    if(!GPUBoidSystem)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: GPUBoidSystem could not be loaded; GPU simulation disabled."));
-        return;
-    }
-
-    if(!WorldBoundaries)
-    {
-        return;
-    }
-
-    RefreshWorldBounds();
-    if(!CachedWorldBounds.IsValid)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: world bounds are invalid; GPU simulation disabled."));
-        return;
-    }
-
-    UWorld* World = GetWorld();
-    if(!World)
-    {
-        return;
-    }
-
-    // Spawn at the box center and give Niagara local-space bounds. The simulation
-    // itself is world-space, so the user parameters stay in world coordinates.
-    const FVector Origin = CachedWorldBounds.GetCenter();
-    GPUBoidComponent = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
-        World,
-        GPUBoidSystem,
-        Origin,
-        FRotator::ZeroRotator,
-        FVector::OneVector,
-        /*bAutoDestroy=*/false,
-        /*bAutoActivate=*/false,
-        ENCPoolMethod::None,
-        /*bPreCullCheck=*/false);
-
-    if(!GPUBoidComponent)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the GPU boid system."));
-        return;
-    }
-
-    // The world-boundary volume is a debug visualization and can occlude the
-    // GPU particles when the camera is outside the box. Hide it while the GPU
-    // simulation owns the visuals.
-    WorldBoundaries->SetActorHiddenInGame(true);
-
-    GPUBoidComponent->SetSystemFixedBounds(
-        FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
-    GPUSpawnStopTime = World->GetTimeSeconds() + 2.5f;
-    PushGPUSettings();
-    GPUBoidComponent->Activate();
-
-    GPULastBoidCount = BoidsToSpawn;
-    GPULastBounds = CachedWorldBounds;
-    bGPUParamsDirty = false;
-}
-
-void UBoidManager::StopGPUSimulation()
-{
-    if(GPUBoidComponent)
-    {
-        GPUBoidComponent->Deactivate();
-        GPUBoidComponent->DestroyComponent();
-        GPUBoidComponent = nullptr;
-    }
-
-    if(WorldBoundaries)
-    {
-        WorldBoundaries->SetActorHiddenInGame(false);
-    }
-
-    GPULastBoidCount = INDEX_NONE;
-    GPULastBounds = FBox(ForceInit);
-    bGPUParamsDirty = false;
-    GPUSpawnStopTime = 0.f;
-}
-
-void UBoidManager::PushGPUSettings()
-{
-    if(!GPUBoidComponent || !CachedWorldBounds.IsValid)
-    {
-        return;
-    }
-
-    GPUBoidComponent->SetVariableInt(TEXT("User.BoidCount"), BoidsToSpawn);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.VMin"), VMin);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.VMax"), VMax);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.NeighbourRadius"), NeighbourDistanceCheck);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.SeparationWeight"), SeparationWeight);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.AlignmentWeight"), AlignmentWeight);
-    GPUBoidComponent->SetVariableFloat(TEXT("User.CohesionWeight"), CohesionWeight);
-    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMin"), CachedWorldBounds.Min);
-    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxMax"), CachedWorldBounds.Max);
-    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxCenter"), CachedWorldBounds.GetCenter());
-    GPUBoidComponent->SetVariableVec3(TEXT("User.BoxSize"), CachedWorldBounds.GetSize());
-    GPUBoidComponent->SetVariableFloat(TEXT("User.EdgeBuffer"), WorldEdgeBuffer);
-
-    const bool bSpawning = GPUSpawnStopTime > 0.f && GetWorld() && GetWorld()->GetTimeSeconds() < GPUSpawnStopTime;
-    GPUBoidComponent->SetVariableFloat(TEXT("User.SpawnRate"), bSpawning ? static_cast<float>(BoidsToSpawn) : 0.f);
-
-    const FVector WorldExtent = CachedWorldBounds.GetSize();
-    const int32 GridResolution = FMath::Max(1, FMath::FloorToInt(WorldExtent.GetMax() / FMath::Max(NeighbourDistanceCheck, 1.f)));
-    GPUBoidComponent->SetVariableInt(TEXT("User.GridResolution"), GridResolution);
-}
-
 namespace
 {
     /** BP_Boid's visible mesh lives on the SCS component named VisualMesh; the
@@ -1198,11 +1011,12 @@ void UBoidManager::StartGPUComputeSimulation()
         return;
     }
 
-    // Same visual as the Niagara path: BP_Boid's mesh/material/scale when
+    // Same visual as the CPU modes: BP_Boid's mesh/material/scale when
     // available, otherwise the engine cone.
     UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
     UMaterialInterface* Material = nullptr;
     FVector MeshScale = FVector::OneVector;
+    FQuat MeshOrientation = FQuat::Identity;
     bool bFoundBoidVisual = false;
 
     // Prefer an explicitly configured boid class, but the native ABoid class
@@ -1215,27 +1029,9 @@ void UBoidManager::StartGPUComputeSimulation()
             {
                 Mesh = VisualComponent->GetStaticMesh();
                 MeshScale = VisualComponent->GetRelativeScale3D();
+                MeshOrientation = VisualComponent->GetRelativeTransform().GetRotation();
                 Material = VisualComponent->GetMaterial(0);
                 bFoundBoidVisual = true;
-            }
-        }
-    }
-
-    // The Niagara builder hardcodes BP_Boid; do the same so the compute row
-    // renders with the project's boid mesh even when the settings class is ABoid.
-    if(!bFoundBoidVisual)
-    {
-        if(UClass* BoidBlueprintClass = LoadClass<AActor>(nullptr, TEXT("/Game/BP_Boid.BP_Boid_C")))
-        {
-            if(const ABoid* BoidCDO = Cast<ABoid>(BoidBlueprintClass->GetDefaultObject()))
-            {
-                if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
-                {
-                    Mesh = VisualComponent->GetStaticMesh();
-                    MeshScale = VisualComponent->GetRelativeScale3D();
-                    Material = VisualComponent->GetMaterial(0);
-                    bFoundBoidVisual = true;
-                }
             }
         }
     }
@@ -1247,10 +1043,11 @@ void UBoidManager::StartGPUComputeSimulation()
     }
 
     UE_LOG(LogTemp, Display,
-        TEXT("BoidsSettings: GPU compute visual mesh '%s', material '%s', scale %s."),
+        TEXT("BoidsSettings: GPU compute visual mesh '%s', material '%s', scale %s, orientation %s."),
         *GetNameSafe(Mesh),
         *GetNameSafe(Material),
-        *MeshScale.ToString());
+        *MeshScale.ToString(),
+        *MeshOrientation.Rotator().ToString());
 
     if(!GPUComputeVisualizer)
     {
@@ -1284,10 +1081,12 @@ void UBoidManager::StartGPUComputeSimulation()
             static_cast<float>(Velocity.Z),
             0.f);
 
-        InitialTransforms[Index] = FTransform(Velocity.Rotation(), Position, MeshScale);
+        InitialTransforms[Index] = FTransform(
+            Velocity.Rotation().Quaternion() * MeshOrientation, Position, MeshScale);
     }
 
     GPUComputeMeshScale = MeshScale;
+    GPUComputeMeshOrientation = MeshOrientation;
     GPUComputeFrameIndex = 0;
     GPUComputeSim = MakeShared<FBoidsGPUSim>();
     GPUComputeSim->Initialize(static_cast<uint32>(BoidsToSpawn), GPUComputeStates);
@@ -1384,8 +1183,8 @@ void UBoidManager::UpdateGPUComputeVisualizer()
 
         const FVector Direction = Velocity.GetSafeNormal();
         const FQuat Rotation = Direction.IsNearlyZero()
-            ? FQuat::Identity
-            : FRotationMatrix::MakeFromX(Direction).ToQuat();
+            ? GPUComputeMeshOrientation
+            : FRotationMatrix::MakeFromX(Direction).ToQuat() * GPUComputeMeshOrientation;
 
         Transforms[Index] = FTransform(Rotation, Position, GPUComputeMeshScale);
     }
@@ -1494,7 +1293,6 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
 
     BoidsToSpawn = Settings->BoidsToSpawn;
     BoidClassToSpawn = Settings->BoidClassToSpawn;
-    GPUBoidSystemAsset = Settings->GPUBoidSystem;
 
     RefreshWorldBounds();
 
@@ -1512,54 +1310,14 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
     UE_LOG(LogTemp, Display, TEXT("BoidsSettings: work mode %d (%s)"),
         static_cast<int32>(WorkMode), WorkModeOverride >= 0 ? TEXT("override") : TEXT("asset"));
 
-    if(WorkMode == EBoidsWorkMode::GPU)
+    if(WorkMode == EBoidsWorkMode::GPUCompute)
     {
-        StopGPUComputeSimulation();
         DestroyAllCPUBoids();
-
-        // Reload only when the soft reference actually points at another system.
-        UNiagaraSystem* LoadedSystem = GPUBoidSystemAsset.LoadSynchronous();
-        if(LoadedSystem != GPUBoidSystem)
-        {
-            StopGPUSimulation();
-            GPUBoidSystem = LoadedSystem;
-        }
-
-        if(!GPUBoidComponent)
-        {
-            StartGPUSimulation();
-        }
-        else
-        {
-            PushGPUSettings();
-            const bool bNeedsReset = GPULastBoidCount != BoidsToSpawn
-                || !GPULastBounds.Equals(CachedWorldBounds);
-            if(bNeedsReset)
-            {
-                const FVector Origin = CachedWorldBounds.GetCenter();
-                GPUBoidComponent->SetWorldLocation(Origin);
-                GPUBoidComponent->SetSystemFixedBounds(
-                    FBox(CachedWorldBounds.Min - Origin, CachedWorldBounds.Max - Origin));
-                GPUBoidComponent->ResetSystem();
-                GPULastBoidCount = BoidsToSpawn;
-                GPULastBounds = CachedWorldBounds;
-                bGPUParamsDirty = false;
-            }
-        }
+        StartGPUComputeSimulation();
     }
     else
     {
-        StopGPUSimulation();
-
-        if(WorkMode == EBoidsWorkMode::GPUCompute)
-        {
-            DestroyAllCPUBoids();
-            StartGPUComputeSimulation();
-        }
-        else
-        {
-            StopGPUComputeSimulation();
-            EnsureCPUBoidCount();
-        }
+        StopGPUComputeSimulation();
+        EnsureCPUBoidCount();
     }
 }
