@@ -65,6 +65,7 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
 
 void UBoidManager::Deinitialize()
 {
+    DestroyAllCPUBoids();
     StopGPUComputeSimulation();
     Super::Deinitialize();
 }
@@ -161,6 +162,11 @@ void UBoidManager::Tick(float DeltaTime)
             break;
     }
 
+    {
+        SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
+        UpdateCPUBoidActors();
+    }
+
     if(bShowSpatialPartition)
     {
         DrawGridDebug();
@@ -206,11 +212,21 @@ void UBoidManager::RefreshWorldBounds()
         : WorldBoundaries->GetActorLocation();
 }
 
-FVector UBoidManager::ApplyWorldBoundaries(ABoid* InBoid)
+namespace
+{
+    FVector ComputeRandomFallbackVelocity(const FVector& CurrentVelocity, float InVMin)
+    {
+        const FVector Forward = CurrentVelocity.IsNearlyZero()
+            ? FVector::ForwardVector
+            : CurrentVelocity.GetSafeNormal();
+        return FMath::VRandCone(Forward, FMath::DegreesToRadians(180.f)) * InVMin;
+    }
+}
+
+FVector UBoidManager::ApplyWorldBoundaries(const FVector& BoidLocation)
 {
     FVector CourseCorrection = FVector::ZeroVector;
 
-    FVector BoidLocation = InBoid->GetActorLocation();
     const FVector& WorldCenter = CachedWorldCenter;
     const FBox& BoundingBox = CachedWorldBounds;
     bool bIsInside;
@@ -268,49 +284,41 @@ FVector UBoidManager::GetClosestPointOnBoxSurface(const FBox& Box, const FVector
     return BestPoint;
 }
 
-void UBoidManager::MoveBoid(ABoid* Boid, const FVector& Velocity, float DeltaTime)
+void UBoidManager::MoveBoid(int32 Index, const FVector& Velocity, float DeltaTime)
 {
-    Boid->SetActorLocationAndRotation(
-        Boid->GetActorLocation() + Velocity * DeltaTime,
-        Velocity.Rotation(),
-        false);
-    Boid->CustomVelocity = Velocity;
+    if(!CPUPositions.IsValidIndex(Index) || !CPUVelocities.IsValidIndex(Index))
+    {
+        return;
+    }
+
+    CPUPositions[Index] += Velocity * DeltaTime;
+    CPUVelocities[Index] = Velocity;
 }
 
 void UBoidManager::ParallelWork(float DeltaTime)
 {
+    const int32 Num = CPUPositions.Num();
     TArray<FVector> NewVelocities;
-    NewVelocities.SetNumUninitialized(Boids.Num());
-    ParallelFor(Boids.Num(), [&](int32 Idx)
+    NewVelocities.SetNumUninitialized(Num);
+    ParallelFor(Num, [&](int32 Idx)
     {
-        // flatten 2D loop using i = idx / Boids.Num() and y  = idx % Boids.Num()
-        TWeakObjectPtr<ABoid> WeakBoid = Boids[Idx];
-
-        ABoid* Boid = WeakBoid.Get();
-        if(!Boid)
-        {
-            NewVelocities[Idx] = FVector::ZeroVector;
-            return;
-        }
-
-        FVector BoidLocation = Boid->GetActorLocation();
+        const FVector BoidLocation = CPUPositions[Idx];
+        const FVector BoidVelocity = CPUVelocities[Idx];
         FVector SeparationVector = FVector::ZeroVector;
         FVector AlignmentVector = FVector::ZeroVector;
         FVector CohesionVector = FVector::ZeroVector;
         int32 n = 0;
-        for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
+        for(int32 NeighbourIndex = 0; NeighbourIndex < Num; ++NeighbourIndex)
         {
-            // self check
-            ABoid* Neighbour = WeakNeighbour.Get();
-            if(!Neighbour || Boid == Neighbour)
+            if(NeighbourIndex == Idx)
             {
                 continue;
             }
 
             // distance check
-            FVector NeighborLocation = Neighbour->GetActorLocation();
-            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-            double VectorLenght = DistanceToNeighbor.SquaredLength();
+            const FVector NeighborLocation = CPUPositions[NeighbourIndex];
+            const FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            const double VectorLenght = DistanceToNeighbor.SquaredLength();
             if(VectorLenght > SqrNeighbourDistanceCheck)
             {
                 continue;
@@ -318,8 +326,8 @@ void UBoidManager::ParallelWork(float DeltaTime)
 
             // store these in accumulators
             SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
-            AlignmentVector += Neighbour->CustomVelocity;
-            CohesionVector += Neighbour->GetActorLocation();
+            AlignmentVector += CPUVelocities[NeighbourIndex];
+            CohesionVector += NeighborLocation;
             ++n;
         }
 
@@ -327,12 +335,12 @@ void UBoidManager::ParallelWork(float DeltaTime)
         if(n > 0)
         {
             AlignmentVector /= n;
-            AlignmentVector -= Boid->CustomVelocity;
+            AlignmentVector -= BoidVelocity;
             CohesionVector /= n;
-            CohesionVector -= Boid->GetActorLocation();
+            CohesionVector -= BoidLocation;
         }
 
-        FVector NewVelocity = Boid->CustomVelocity
+        FVector NewVelocity = BoidVelocity
         + SeparationWeight * SeparationVector
         + AlignmentWeight * AlignmentVector
         + CohesionWeight * CohesionVector;
@@ -340,25 +348,19 @@ void UBoidManager::ParallelWork(float DeltaTime)
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
         {
-            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-            NewVelocity = RandomDirection * VMin;
+            NewVelocity = ComputeRandomFallbackVelocity(BoidVelocity, VMin);
         }
 
-        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity += ApplyWorldBoundaries(BoidLocation);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
         // store in final result array
         NewVelocities[Idx] = NewVelocity;
     });
 
-    // can't use parallelFor -> GameThread functions
-    for(int i = 0; i < NewVelocities.Num(); ++i)
+    for(int32 i = 0; i < NewVelocities.Num(); ++i)
     {
-        if(ABoid* Boid = Boids[i].Get();
-        Boid)
-        {
-            MoveBoid(Boid, NewVelocities[i], DeltaTime);
-        }
+        MoveBoid(i, NewVelocities[i], DeltaTime);
     }
 }
 
@@ -388,7 +390,7 @@ namespace
 
 void UBoidManager::ParallelWorkFlat(float DeltaTime)
 {
-    const int32 Num = Boids.Num();
+    const int32 Num = CPUPositions.Num();
     if(Num == 0)
     {
         return;
@@ -406,19 +408,17 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
             const int32 i = Idx / Num;
             const int32 j = Idx % Num;
 
-            ABoid* Boid = Boids[i].Get();
-            ABoid* Neighbour = Boids[j].Get();
             // self check
-            if(!Boid || !Neighbour || Boid == Neighbour)
+            if(i == j)
             {
                 return;
             }
 
             // distance check
-            FVector BoidLocation = Boid->GetActorLocation();
-            FVector NeighborLocation = Neighbour->GetActorLocation();
-            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-            double VectorLength = DistanceToNeighbor.SquaredLength();
+            const FVector BoidLocation = CPUPositions[i];
+            const FVector NeighborLocation = CPUPositions[j];
+            const FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            const double VectorLength = DistanceToNeighbor.SquaredLength();
             if(VectorLength > SqrNeighbourDistanceCheck)
             {
                 return;
@@ -427,7 +427,7 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
             // store this pair's contribution in the task-local accumulator
             FBoidAccumulator& Sum = Ctx.Sums[i];
             Sum.Separation += DistanceToNeighbor / (VectorLength * 0.0001f);
-            Sum.Alignment += Neighbour->CustomVelocity;
+            Sum.Alignment += CPUVelocities[j];
             Sum.Cohesion += NeighborLocation;
             ++Sum.Count;
         });
@@ -457,13 +457,8 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
 
     ParallelFor(Num, [&](int32 i)
     {
-        ABoid* Boid = Boids[i].Get();
-        if(!Boid)
-        {
-            NewVelocities[i] = FVector::ZeroVector;
-            return;
-        }
-
+        const FVector BoidLocation = CPUPositions[i];
+        const FVector BoidVelocity = CPUVelocities[i];
         FVector SeparationVector = Sums[i].Separation;
         FVector AlignmentVector = Sums[i].Alignment;
         FVector CohesionVector = Sums[i].Cohesion;
@@ -472,12 +467,12 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
         if(n > 0)
         {
             AlignmentVector /= n;
-            AlignmentVector -= Boid->CustomVelocity;
+            AlignmentVector -= BoidVelocity;
             CohesionVector /= n;
-            CohesionVector -= Boid->GetActorLocation();
+            CohesionVector -= BoidLocation;
         }
 
-        FVector NewVelocity = Boid->CustomVelocity
+        FVector NewVelocity = BoidVelocity
         + SeparationWeight * SeparationVector
         + AlignmentWeight * AlignmentVector
         + CohesionWeight * CohesionVector;
@@ -485,73 +480,62 @@ void UBoidManager::ParallelWorkFlat(float DeltaTime)
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
         {
-            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-            NewVelocity = RandomDirection * VMin;
+            NewVelocity = ComputeRandomFallbackVelocity(BoidVelocity, VMin);
         }
 
-        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity += ApplyWorldBoundaries(BoidLocation);
         NewVelocities[i] = NewVelocity.GetClampedToSize(VMin, VMax);
     });
 
-    // can't use parallelFor -> GameThread functions
     for(int32 i = 0; i < NewVelocities.Num(); ++i)
     {
-        if(ABoid* Boid = Boids[i].Get();
-        Boid)
-        {
-            MoveBoid(Boid, NewVelocities[i], DeltaTime);
-        }
+        MoveBoid(i, NewVelocities[i], DeltaTime);
     }
 }
 
 void UBoidManager::SequentialWork(float DeltaTime)
 {
-    for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
+    const int32 Num = CPUPositions.Num();
+    for(int32 Index = 0; Index < Num; ++Index)
     {
-        ABoid* Boid = WeakBoid.Get();
-        if(!Boid)
-        {
-            return;
-        }
-
-        FVector BoidLocation = Boid->GetActorLocation();
+        const FVector BoidLocation = CPUPositions[Index];
+        const FVector BoidVelocity = CPUVelocities[Index];
         FVector SeparationVector = FVector::ZeroVector;
         FVector AlignmentVector = FVector::ZeroVector;
         FVector CohesionVector = FVector::ZeroVector;
         int32 n = 0;
-        for(TWeakObjectPtr<ABoid> WeakNeighbour : Boids)
+        for(int32 NeighbourIndex = 0; NeighbourIndex < Num; ++NeighbourIndex)
         {
             // self check
-            ABoid* Neighbour = WeakNeighbour.Get();
-            if(!Neighbour || Boid == Neighbour)
+            if(NeighbourIndex == Index)
             {
                 continue;
             }
 
             // distance check
-            FVector NeighborLocation = Neighbour->GetActorLocation();
-            FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-            double VectorLenght = DistanceToNeighbor.SquaredLength();
+            const FVector NeighborLocation = CPUPositions[NeighbourIndex];
+            const FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+            const double VectorLenght = DistanceToNeighbor.SquaredLength();
             if(VectorLenght > SqrNeighbourDistanceCheck)
             {
                 continue;
             }
 
             SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
-            AlignmentVector += Neighbour->CustomVelocity;
-            CohesionVector += Neighbour->GetActorLocation();
+            AlignmentVector += CPUVelocities[NeighbourIndex];
+            CohesionVector += NeighborLocation;
             ++n;
         }
 
         if(n > 0)
         {
             AlignmentVector /= n;
-            AlignmentVector -= Boid->CustomVelocity;
+            AlignmentVector -= BoidVelocity;
             CohesionVector /= n;
-            CohesionVector -= Boid->GetActorLocation();
+            CohesionVector -= BoidLocation;
         }
 
-        FVector NewVelocity = Boid->CustomVelocity
+        FVector NewVelocity = BoidVelocity
         + SeparationWeight * SeparationVector
         + AlignmentWeight * AlignmentVector
         + CohesionWeight * CohesionVector;
@@ -559,14 +543,13 @@ void UBoidManager::SequentialWork(float DeltaTime)
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
         {
-            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-            NewVelocity = RandomDirection * VMin;
+            NewVelocity = ComputeRandomFallbackVelocity(BoidVelocity, VMin);
         }
 
-        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity += ApplyWorldBoundaries(BoidLocation);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        MoveBoid(Boid, NewVelocity, DeltaTime);
+        MoveBoid(Index, NewVelocity, DeltaTime);
     }
 }
 
@@ -579,50 +562,37 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
     int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.GetExtent().GetMax()) / CellSize));
 
+    const int32 Num = CPUPositions.Num();
     SpatialPartition.Empty(); // favor move for Empty + SetNum for less churn
     SpatialPartition.SetNum(GridSize * GridSize * GridSize);
-    for(TWeakObjectPtr<ABoid> Boid : Boids)
+    for(int32 BoidIndex = 0; BoidIndex < Num; ++BoidIndex)
     {
-        ABoid* BoidPtr = Boid.Get();
-        if(!BoidPtr)
-        {
-            continue;
-        }
+        const FVector& BoidLocation = CPUPositions[BoidIndex];
+        const int32 Y = FMath::Clamp((FMath::FloorToInt32(BoidLocation.Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
+        const int32 X = FMath::Clamp((FMath::FloorToInt32(BoidLocation.X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
+        const int32 Z = FMath::Clamp((FMath::FloorToInt32(BoidLocation.Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
 
-        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
-        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
-        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
-
-        int32 Idx = Y * GridSize * GridSize
+        const int32 Idx = Y * GridSize * GridSize
                     + X * GridSize
                     + Z;
         
-        SpatialPartition[Idx].Add(Boid);
+        SpatialPartition[Idx].Add(BoidIndex);
     }
 
-    for(TWeakObjectPtr<ABoid> WeakBoid : Boids)
+    for(int32 Index = 0; Index < Num; ++Index)
     {
-        ABoid* Boid = WeakBoid.Get();
-        if(!Boid)
-        {
-            return;
-        }
+        const FVector BoidLocation = CPUPositions[Index];
+        const FVector BoidVelocity = CPUVelocities[Index];
+        const int32 Y = FMath::Clamp((FMath::FloorToInt32(BoidLocation.Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
+        const int32 X = FMath::Clamp((FMath::FloorToInt32(BoidLocation.X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
+        const int32 Z = FMath::Clamp((FMath::FloorToInt32(BoidLocation.Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
 
-        int32 Y = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Y - Bounds.Min.Y) / CellSize), 0, GridSize - 1);
-        int32 X = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().X - Bounds.Min.X) / CellSize), 0, GridSize - 1);
-        int32 Z = FMath::Clamp((FMath::FloorToInt32(Boid->GetActorLocation().Z - Bounds.Min.Z) / CellSize), 0, GridSize - 1);
-
-        int32 Idx = Y * GridSize * GridSize
-                    + X * GridSize
-                    + Z;
-
-        FVector BoidLocation = Boid->GetActorLocation();
         FVector SeparationVector = FVector::ZeroVector;
         FVector AlignmentVector = FVector::ZeroVector;
         FVector CohesionVector = FVector::ZeroVector;
         int32 n = 0;
 
-        TArray<int32>Neighbours;
+        TArray<int32> Neighbours;
         
         for(int32 y = -1; y <= 1; ++y)
         {
@@ -656,37 +626,36 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
                         continue;
                     }
 
-                    int32 i = (Y + y) * GridSize * GridSize
+                    const int32 CellIndex = (Y + y) * GridSize * GridSize
                                 + (X + x) * GridSize
                                 + (Z + z);
-                    Neighbours.Add(i);
+                    Neighbours.Add(CellIndex);
                 }
             }
         }
 
-        for(const int i : Neighbours)
+        for(const int32 CellIndex : Neighbours)
         {
-            for(TWeakObjectPtr<ABoid> WeakNeighbour : SpatialPartition[i])
+            for(const int32 NeighbourIndex : SpatialPartition[CellIndex])
             {
                 // self check
-                ABoid* Neighbour = WeakNeighbour.Get();
-                if(!Neighbour || Boid == Neighbour)
+                if(NeighbourIndex == Index)
                 {
                     continue;
                 }
     
                 // distance check
-                FVector NeighborLocation = Neighbour->GetActorLocation();
-                FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
-                double VectorLenght = DistanceToNeighbor.SquaredLength();
+                const FVector NeighborLocation = CPUPositions[NeighbourIndex];
+                const FVector DistanceToNeighbor = BoidLocation - NeighborLocation;
+                const double VectorLenght = DistanceToNeighbor.SquaredLength();
                 if(VectorLenght > SqrNeighbourDistanceCheck)
                 {
                     continue;
                 }
     
                 SeparationVector += DistanceToNeighbor / (VectorLenght * 0.0001f);
-                AlignmentVector += Neighbour->CustomVelocity;
-                CohesionVector += Neighbour->GetActorLocation();
+                AlignmentVector += CPUVelocities[NeighbourIndex];
+                CohesionVector += NeighborLocation;
                 ++n;
             }
         }
@@ -694,12 +663,12 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
         if(n > 0)
         {
             AlignmentVector /= n;
-            AlignmentVector -= Boid->CustomVelocity;
+            AlignmentVector -= BoidVelocity;
             CohesionVector /= n;
-            CohesionVector -= Boid->GetActorLocation();
+            CohesionVector -= BoidLocation;
         }
 
-        FVector NewVelocity = Boid->CustomVelocity
+        FVector NewVelocity = BoidVelocity
         + SeparationWeight * SeparationVector
         + AlignmentWeight * AlignmentVector
         + CohesionWeight * CohesionVector;
@@ -707,20 +676,19 @@ void UBoidManager::SpatialParitionWork(float DeltaTime)
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
         {
-            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-            NewVelocity = RandomDirection * VMin;
+            NewVelocity = ComputeRandomFallbackVelocity(BoidVelocity, VMin);
         }
 
-        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity += ApplyWorldBoundaries(BoidLocation);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        MoveBoid(Boid, NewVelocity, DeltaTime);
+        MoveBoid(Index, NewVelocity, DeltaTime);
     }
 }
 
 int32 UBoidManager::PrepareFlatGrid()
 {
-    if(!WorldBoundaries || Boids.Num() == 0 ||
+    if(!WorldBoundaries || CPUPositions.Num() == 0 ||
         !FMath::IsFinite(NeighbourDistanceCheck) || NeighbourDistanceCheck <= 0.f)
     {
         return 0;
@@ -737,28 +705,9 @@ int32 UBoidManager::PrepareFlatGrid()
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
     FlatGrid.Configure(Bounds, CellSize);
 
-    // One actor access per boid. Dead weak pointers get a valid in-bounds position
-    // and are skipped again when the neighbourhood is queried.
-    const int32 NumBoids = Boids.Num();
-    FlatGridPositions.SetNumUninitialized(NumBoids);
-    FlatGridVelocities.SetNumUninitialized(NumBoids);
-    FlatGridActors.SetNumUninitialized(NumBoids);
-    for(int32 i = 0; i < NumBoids; ++i)
-    {
-        ABoid* Boid = Boids[i].Get();
-        if(Boid)
-        {
-            FlatGridPositions[i] = Boid->GetActorLocation();
-            FlatGridVelocities[i] = Boid->CustomVelocity;
-            FlatGridActors[i] = Boid;
-        }
-        else
-        {
-            FlatGridPositions[i] = Bounds.Min;
-            FlatGridVelocities[i] = FVector::ZeroVector;
-            FlatGridActors[i] = nullptr;
-        }
-    }
+    const int32 NumBoids = CPUPositions.Num();
+    FlatGridPositions = CPUPositions;
+    FlatGridVelocities = CPUVelocities;
 
     {
         SCOPE_CYCLE_COUNTER(STAT_FlatGridBuild);
@@ -776,7 +725,7 @@ int32 UBoidManager::PrepareFlatGrid()
             FBoidGridState& State = FlatGridSortedStates[Slot];
             State.Position = FlatGridPositions[Item];
             State.Velocity = FlatGridVelocities[Item];
-            State.Actor = FlatGridActors[Item];
+            State.Index = Item;
         }
     }
 
@@ -786,7 +735,7 @@ int32 UBoidManager::PrepareFlatGrid()
 FVector UBoidManager::ComputeFlatGridVelocity(int32 Slot) const
 {
     const FBoidGridState& Self = FlatGridSortedStates[Slot];
-    if(!Self.Actor)
+    if(Self.Index == INDEX_NONE)
     {
         return FVector::ZeroVector;
     }
@@ -802,7 +751,7 @@ FVector UBoidManager::ComputeFlatGridVelocity(int32 Slot) const
         }
 
         const FBoidGridState& Neighbour = FlatGridSortedStates[NeighbourSlot];
-        if(!Neighbour.Actor)
+        if(Neighbour.Index == INDEX_NONE)
         {
             return;
         }
@@ -842,8 +791,9 @@ void UBoidManager::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
 
     for(int32 Slot = 0; Slot < NumBoids; ++Slot)
     {
-        ABoid* Boid = FlatGridSortedStates[Slot].Actor;
-        if(!Boid)
+        const FBoidGridState& State = FlatGridSortedStates[Slot];
+        const int32 BoidIndex = State.Index;
+        if(BoidIndex == INDEX_NONE)
         {
             continue;
         }
@@ -853,14 +803,13 @@ void UBoidManager::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
         //Random initial Boid velocity
         if(NewVelocity.IsNearlyZero())
         {
-            FVector RandomDirection = FMath::VRandCone(Boid->GetActorForwardVector(), FMath::DegreesToRadians(180));
-            NewVelocity = RandomDirection * VMin;
+            NewVelocity = ComputeRandomFallbackVelocity(State.Velocity, VMin);
         }
 
-        NewVelocity += ApplyWorldBoundaries(Boid);
+        NewVelocity += ApplyWorldBoundaries(CPUPositions[BoidIndex]);
         NewVelocity = NewVelocity.GetClampedToSize(VMin, VMax);
 
-        MoveBoid(Boid, NewVelocity, DeltaTime);
+        MoveBoid(BoidIndex, NewVelocity, DeltaTime);
     }
 }
 
@@ -998,6 +947,7 @@ namespace
 
         return nullptr;
     }
+
 }
 
 void UBoidManager::StartGPUComputeSimulation()
@@ -1207,8 +1157,30 @@ void UBoidManager::UpdateGPUComputeVisualizer()
     GPUComputeVisualizer->UpdateInstances(Transforms);
 }
 
+void UBoidManager::UpdateCPUBoidActors()
+{
+    const int32 NumSynced = FMath::Min(Boids.Num(), CPUPositions.Num());
+    for(int32 Index = 0; Index < NumSynced; ++Index)
+    {
+        if(ABoid* Boid = Boids[Index].Get())
+        {
+            Boid->SetActorLocationAndRotation(
+                CPUPositions[Index], CPUVelocities[Index].Rotation(), false);
+            Boid->CustomVelocity = CPUVelocities[Index];
+        }
+    }
+}
+
 void UBoidManager::DestroyAllCPUBoids()
 {
+    CPUPositions.Reset();
+    CPUVelocities.Reset();
+    SpatialPartition.Reset();
+    FlatGridPositions.Reset();
+    FlatGridVelocities.Reset();
+    FlatGridSortedStates.Reset();
+    FlatGridNewVelocities.Reset();
+
     // Copy first: DestroyActor -> EndPlay -> RemoveBoid mutates Boids.
     TArray<TWeakObjectPtr<ABoid>> BoidsToDestroy = Boids;
     Boids.Reset();
@@ -1247,8 +1219,19 @@ void UBoidManager::EnsureCPUBoidCount()
         return;
     }
 
+    const int32 TargetCount = FMath::Max(0, BoidsToSpawn);
+    const int32 PreviousCount = CPUPositions.Num();
+    CPUPositions.SetNum(TargetCount);
+    CPUVelocities.SetNum(TargetCount);
+
+    for(int32 Index = PreviousCount; Index < TargetCount; ++Index)
+    {
+        CPUPositions[Index] = FMath::RandPointInBox(CachedWorldBounds);
+        CPUVelocities[Index] = FMath::VRand() * VMin;
+    }
+
     int32 BoidsAlive = Boids.Num();
-    while(BoidsToSpawn > BoidsAlive)
+    while(TargetCount > BoidsAlive)
     {
         const FVector RandomPosition = FMath::RandPointInBox(CachedWorldBounds);
         AActor* Spawned = World->SpawnActor<AActor>(
@@ -1260,7 +1243,7 @@ void UBoidManager::EnsureCPUBoidCount()
         ++BoidsAlive;
     }
 
-    while(BoidsToSpawn < BoidsAlive && Boids.Num() > 0)
+    while(TargetCount < BoidsAlive && Boids.Num() > 0)
     {
         ABoid* Boid = Boids.Last().Get();
         Boids.Pop();

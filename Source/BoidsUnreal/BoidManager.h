@@ -35,12 +35,12 @@ class UBoidManager : public UTickableWorldSubsystem
     {
         FVector Position = FVector::ZeroVector;
         FVector Velocity = FVector::ZeroVector;
-        ABoid* Actor = nullptr;
+        int32 Index = INDEX_NONE;
     };
 
-    FVector ApplyWorldBoundaries(ABoid* InBoid);
+    FVector ApplyWorldBoundaries(const FVector& BoidLocation);
     FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
-    void MoveBoid(ABoid* Boid, const FVector& Velocity, float DeltaTime);
+    void MoveBoid(int32 Index, const FVector& Velocity, float DeltaTime);
 
     void ParallelWork(float DeltaTime);
     void ParallelWorkFlat(float DeltaTime);
@@ -55,6 +55,7 @@ class UBoidManager : public UTickableWorldSubsystem
     void StopGPUComputeSimulation();
     void UpdateGPUComputeVisualizer();
     FBoidsSimParams BuildGPUComputeParams(float DeltaTime);
+    void UpdateCPUBoidActors();
     void DestroyAllCPUBoids();
     void EnsureCPUBoidCount();
 
@@ -63,12 +64,14 @@ class UBoidManager : public UTickableWorldSubsystem
     void IntegrateFlatGrid(int32 NumBoids, float DeltaTime);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
-    TArray<TArray<TWeakObjectPtr<ABoid>>>SpatialPartition;
+    TArray<TArray<int32>>SpatialPartition;
+
+    TArray<FVector> CPUPositions;
+    TArray<FVector> CPUVelocities;
 
     FFlatSpatialGrid FlatGrid;
     TArray<FVector> FlatGridPositions;
     TArray<FVector> FlatGridVelocities;
-    TArray<ABoid*> FlatGridActors;
     TArray<FBoidGridState> FlatGridSortedStates;
     TArray<FVector> FlatGridNewVelocities;
 
