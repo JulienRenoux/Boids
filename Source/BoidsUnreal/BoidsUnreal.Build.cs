@@ -12,9 +12,12 @@ public class BoidsUnreal : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
 
-		// Compile this game module -O0 so FVector/double locals are not reported
-		// as <optimized out> in the Development editor build.
-		OptimizeCode = CodeOptimization.Never;
+		// Only keep Debug builds unoptimized so Development/Shipping benchmarks
+		// and packaged builds run optimized code.
+		if (Target.Configuration == UnrealTargetConfiguration.Debug)
+		{
+			OptimizeCode = CodeOptimization.Never;
+		}
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });

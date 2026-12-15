@@ -12,11 +12,17 @@
 #include "DynamicRHI.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMisc.h"
 #include "Materials/MaterialInterface.h"
 #include "Math/Color.h"
 #include "Math/MathFwd.h"
 #include "Math/Vector.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
 #include "Stats/Stats.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -64,6 +70,7 @@ void UBoidManager::OnWorldBeginPlay(UWorld& InWorld)
         ApplySettings(Settings);
     }
     Super::OnWorldBeginPlay(InWorld);
+    StartBenchmarkIfRequested();
 }
 
 void UBoidManager::Deinitialize()
@@ -79,6 +86,9 @@ void UBoidManager::Tick(float DeltaTime)
 
     SET_CYCLE_COUNTER(STAT_GPUBoid, 0);
     SET_CYCLE_COUNTER(STAT_CPUBoids, 0);
+    LastGPUBoidMs = 0.0;
+    LastCPUBoidsMs = 0.0;
+    LastGPUTotalMs = 0.0;
 
     Super::Tick(DeltaTime);
 
@@ -101,13 +111,16 @@ void UBoidManager::Tick(float DeltaTime)
 
     RefreshWorldBounds();
 
-    SET_CYCLE_COUNTER(STAT_GPUTotal, RHIGetGPUFrameCycles());
+    const uint32 GPUFrameCycles = RHIGetGPUFrameCycles();
+    SET_CYCLE_COUNTER(STAT_GPUTotal, GPUFrameCycles);
+    LastGPUTotalMs = static_cast<double>(GPUFrameCycles) * FPlatformTime::GetSecondsPerCycle() * 1000.0;
 
     const uint64 CPUBoidsStartCycles = FPlatformTime::Cycles64();
-    auto FinishCPUBoids = [CPUBoidsStartCycles]()
+    auto FinishCPUBoids = [this, CPUBoidsStartCycles]()
     {
-        SET_CYCLE_COUNTER(STAT_CPUBoids,
-            static_cast<int64>(FPlatformTime::Cycles64() - CPUBoidsStartCycles));
+        const uint64 CPUBoidsCycles = FPlatformTime::Cycles64() - CPUBoidsStartCycles;
+        LastCPUBoidsMs = static_cast<double>(CPUBoidsCycles) * FPlatformTime::GetSecondsPerCycle64() * 1000.0;
+        SET_CYCLE_COUNTER(STAT_CPUBoids, static_cast<int64>(CPUBoidsCycles));
     };
 
     if(WorkMode == EBoidsWorkMode::GPUCompute)
@@ -120,6 +133,7 @@ void UBoidManager::Tick(float DeltaTime)
         if(!GPUComputeSim.IsValid())
         {
             FinishCPUBoids();
+            TickBenchmark();
             return;
         }
 
@@ -130,6 +144,7 @@ void UBoidManager::Tick(float DeltaTime)
             StopGPUComputeSimulation();
             StartGPUComputeSimulation();
             FinishCPUBoids();
+            TickBenchmark();
             return;
         }
 
@@ -145,6 +160,7 @@ void UBoidManager::Tick(float DeltaTime)
         }
         SET_CYCLE_COUNTER(STAT_GPUBoid,
             static_cast<int64>((GPUComputeLastTimeMs / 1000.0) / FPlatformTime::GetSecondsPerCycle64()));
+        LastGPUBoidMs = GPUComputeLastTimeMs;
 
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
         {
@@ -153,6 +169,7 @@ void UBoidManager::Tick(float DeltaTime)
         }
 
         FinishCPUBoids();
+        TickBenchmark();
         return;
     }
 
@@ -190,6 +207,8 @@ void UBoidManager::Tick(float DeltaTime)
     {
         DrawGridDebug();
     }
+
+    TickBenchmark();
 }
 
 TStatId UBoidManager::GetStatId() const
@@ -1354,6 +1373,221 @@ void UBoidManager::EnsureCPUBoidCount()
 
     CPUVisualizer->InitializeInstances(
         VisualInfo.Mesh, VisualInfo.Material, TargetCount, InitialTransforms);
+}
+
+void UBoidManager::StartBenchmarkIfRequested()
+{
+    if(!FParse::Param(FCommandLine::Get(), TEXT("BoidsBenchmark")))
+    {
+        return;
+    }
+
+    if(!CachedSettings)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: benchmark requested but DA_BoidsSettings is not loaded."));
+        return;
+    }
+
+    BenchmarkOutputPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("PERF_DATA.csv"));
+    FParse::Value(FCommandLine::Get(), TEXT("BoidsBenchmarkOutput="), BenchmarkOutputPath);
+    BenchmarkOutputPath = FPaths::ConvertRelativePathToFull(BenchmarkOutputPath);
+    const FString OutputDirectory = FPaths::GetPath(BenchmarkOutputPath);
+    if(!OutputDirectory.IsEmpty())
+    {
+        IFileManager::Get().MakeDirectory(*OutputDirectory, true);
+    }
+
+    if(IConsoleVariable* MaxFPS = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS")))
+    {
+        MaxFPS->Set(0, ECVF_SetByConsole);
+    }
+    if(IConsoleVariable* VSync = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync")))
+    {
+        VSync->Set(0, ECVF_SetByConsole);
+    }
+
+    const int32 AllCounts[] = {500, 1000, 2000, 5000, 10000};
+    const int32 MidCounts[] = {15000, 20000};
+    const int32 FastCounts[] = {15000, 20000, 30000, 40000, 50000};
+    const TCHAR* ModeNames[] = {
+        TEXT("Sequential"),
+        TEXT("Parallel"),
+        TEXT("ParallelFlat"),
+        TEXT("SpatialParition"),
+        TEXT("FlatGrid"),
+        TEXT("FlatGridParallel"),
+        TEXT("GPUCompute")
+    };
+
+    BenchmarkCases.Reset();
+    const int32 NumModes = static_cast<int32>(sizeof(ModeNames) / sizeof(ModeNames[0]));
+    for(int32 ModeIndex = 0; ModeIndex < NumModes; ++ModeIndex)
+    {
+        for(int32 Count : AllCounts)
+        {
+            FBenchmarkCase& Case = BenchmarkCases.AddDefaulted_GetRef();
+            Case.ModeIndex = ModeIndex;
+            Case.BoidCount = Count;
+            Case.ModeName = ModeNames[ModeIndex];
+        }
+        if(ModeIndex >= static_cast<int32>(EBoidsWorkMode::SpatialParition))
+        {
+            for(int32 Count : FastCounts)
+            {
+                FBenchmarkCase& Case = BenchmarkCases.AddDefaulted_GetRef();
+                Case.ModeIndex = ModeIndex;
+                Case.BoidCount = Count;
+                Case.ModeName = ModeNames[ModeIndex];
+            }
+        }
+        else if(ModeIndex == static_cast<int32>(EBoidsWorkMode::Parallel)
+            || ModeIndex == static_cast<int32>(EBoidsWorkMode::ParallelFlat))
+        {
+            for(int32 Count : MidCounts)
+            {
+                FBenchmarkCase& Case = BenchmarkCases.AddDefaulted_GetRef();
+                Case.ModeIndex = ModeIndex;
+                Case.BoidCount = Count;
+                Case.ModeName = ModeNames[ModeIndex];
+            }
+        }
+    }
+
+    BenchmarkCsvRows.Reset();
+    BenchmarkCsvRows.Add(TEXT("ModeIndex,Mode,Boids,CPUBoidsMs,GPUBoidMs,GPUTotalMs,FrameMs,FPS,Frames"));
+    BenchmarkCaseIndex = -1;
+    bBenchmarkActive = true;
+    bBenchmarkComplete = false;
+    bBenchmarkMeasuring = false;
+
+    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: benchmark starting with %d cases, output '%s'."),
+        BenchmarkCases.Num(), *BenchmarkOutputPath);
+    BeginNextBenchmarkCase();
+}
+
+void UBoidManager::BeginNextBenchmarkCase()
+{
+    if(!bBenchmarkActive)
+    {
+        return;
+    }
+
+    ++BenchmarkCaseIndex;
+    if(!BenchmarkCases.IsValidIndex(BenchmarkCaseIndex))
+    {
+        bBenchmarkActive = false;
+        bBenchmarkComplete = true;
+
+        FString Output;
+        for(const FString& Row : BenchmarkCsvRows)
+        {
+            Output += Row;
+            Output += TEXT("\n");
+        }
+        const bool bSaved = FFileHelper::SaveStringToFile(
+            Output, *BenchmarkOutputPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+        if(bSaved)
+        {
+            UE_LOG(LogTemp, Display, TEXT("BoidsSettings: benchmark complete, wrote %d rows to '%s'."),
+                BenchmarkCsvRows.Num() - 1, *BenchmarkOutputPath);
+        }
+        else
+        {
+            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: benchmark failed to write '%s'."), *BenchmarkOutputPath);
+        }
+        return;
+    }
+
+    const FBenchmarkCase& Case = BenchmarkCases[BenchmarkCaseIndex];
+    if(CachedSettings)
+    {
+        CachedSettings->BoidsToSpawn = Case.BoidCount;
+        CachedSettings->WorkMode = static_cast<EBoidsWorkMode>(Case.ModeIndex);
+        CachedSettings->bShowSpatialPartition = false;
+        StopGPUComputeSimulation();
+        DestroyAllCPUBoids();
+        ApplySettings(CachedSettings);
+    }
+
+    bBenchmarkMeasuring = false;
+    BenchmarkWarmupFrames = 0;
+    BenchmarkSampleFrames = 0;
+    BenchmarkCaseStartTime = FPlatformTime::Seconds();
+    BenchmarkLastFrameTime = BenchmarkCaseStartTime;
+    BenchmarkSumCPUBoidsMs = 0.0;
+    BenchmarkSumGPUBoidMs = 0.0;
+    BenchmarkSumGPUTotalMs = 0.0;
+    BenchmarkSumFrameMs = 0.0;
+
+    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: benchmark case %d/%d mode %d (%s), boids %d."),
+        BenchmarkCaseIndex + 1, BenchmarkCases.Num(), Case.ModeIndex, *Case.ModeName, Case.BoidCount);
+}
+
+void UBoidManager::TickBenchmark()
+{
+    if(bBenchmarkComplete)
+    {
+        bBenchmarkComplete = false;
+        UE_LOG(LogTemp, Display, TEXT("BoidsSettings: benchmark exiting."));
+        FPlatformMisc::RequestExit(false);
+        return;
+    }
+
+    if(!bBenchmarkActive || !BenchmarkCases.IsValidIndex(BenchmarkCaseIndex))
+    {
+        return;
+    }
+
+    const double Now = FPlatformTime::Seconds();
+    const double FrameMs = BenchmarkLastFrameTime > 0.0
+        ? (Now - BenchmarkLastFrameTime) * 1000.0
+        : 0.0;
+    BenchmarkLastFrameTime = Now;
+
+    if(!bBenchmarkMeasuring)
+    {
+        ++BenchmarkWarmupFrames;
+        if(BenchmarkWarmupFrames < 5 || (Now - BenchmarkCaseStartTime) < 0.15)
+        {
+            return;
+        }
+
+        bBenchmarkMeasuring = true;
+        BenchmarkSampleFrames = 0;
+        BenchmarkSampleStartTime = Now;
+        BenchmarkSumCPUBoidsMs = 0.0;
+        BenchmarkSumGPUBoidMs = 0.0;
+        BenchmarkSumGPUTotalMs = 0.0;
+        BenchmarkSumFrameMs = 0.0;
+        return;
+    }
+
+    ++BenchmarkSampleFrames;
+    BenchmarkSumCPUBoidsMs += LastCPUBoidsMs;
+    BenchmarkSumGPUBoidMs += LastGPUBoidMs;
+    BenchmarkSumGPUTotalMs += LastGPUTotalMs;
+    BenchmarkSumFrameMs += FrameMs;
+
+    const double Elapsed = Now - BenchmarkSampleStartTime;
+    if((BenchmarkSampleFrames >= 60 && Elapsed >= 3.0) || Elapsed >= 7.5)
+    {
+        const FBenchmarkCase& Case = BenchmarkCases[BenchmarkCaseIndex];
+        const double InvSamples = 1.0 / static_cast<double>(FMath::Max(1, BenchmarkSampleFrames));
+        const double AvgCPUBoidsMs = BenchmarkSumCPUBoidsMs * InvSamples;
+        const double AvgGPUBoidMs = BenchmarkSumGPUBoidMs * InvSamples;
+        const double AvgGPUTotalMs = BenchmarkSumGPUTotalMs * InvSamples;
+        const double AvgFrameMs = BenchmarkSumFrameMs * InvSamples;
+        const double FPS = AvgFrameMs > 0.0 ? 1000.0 / AvgFrameMs : 0.0;
+
+        const FString Row = FString::Printf(
+            TEXT("%d,%s,%d,%.4f,%.4f,%.4f,%.4f,%.2f,%d"),
+            Case.ModeIndex, *Case.ModeName, Case.BoidCount,
+            AvgCPUBoidsMs, AvgGPUBoidMs, AvgGPUTotalMs, AvgFrameMs, FPS, BenchmarkSampleFrames);
+        BenchmarkCsvRows.Add(Row);
+        UE_LOG(LogTemp, Display, TEXT("BOIDS_PERF,%s"), *Row);
+
+        BeginNextBenchmarkCase();
+    }
 }
 
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)

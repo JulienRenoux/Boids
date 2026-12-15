@@ -6,3 +6,6 @@ DerivedDataCache/
 BoidsUnreal.code-workspace
 compile_commands.json
 .clangd
+Build
+Builds
+__pycache__

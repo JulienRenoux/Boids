@@ -10,6 +10,9 @@ public class BoidsShaders : ModuleRules
 
         PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "RenderCore", "RHI" });
 
-        OptimizeCode = CodeOptimization.Never;
+        if (Target.Configuration == UnrealTargetConfiguration.Debug)
+        {
+            OptimizeCode = CodeOptimization.Never;
+        }
     }
 }
