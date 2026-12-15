@@ -113,12 +113,14 @@ void FBoidsGPUSim::FState::CreateResources(
     }
 
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSimInit"));
-    FRDGBufferRef InitialBuffer = CreateStructuredBuffer(
-        GraphBuilder,
-        TEXT("Boids.InitialState"),
-        InitialStates);
-
-    GraphBuilder.QueueBufferExtraction(InitialBuffer, &StateBuffers[0]);
+    for (int32 BufferIndex = 0; BufferIndex < NumStateBuffers; ++BufferIndex)
+    {
+        FRDGBufferRef InitialBuffer = CreateStructuredBuffer(
+            GraphBuilder,
+            *FString::Printf(TEXT("Boids.InitialState%d"), BufferIndex),
+            InitialStates);
+        GraphBuilder.QueueBufferExtraction(InitialBuffer, &StateBuffers[BufferIndex]);
+    }
     GraphBuilder.Execute();
 }
 
@@ -268,7 +270,8 @@ void FBoidsGPUSim::FState::PollReadbacks()
 
 void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const FBoidsSimParams& Params)
 {
-    if (NumBoids == 0 || Params.BoidCount != NumBoids || !StateBuffers[ReadIndex].IsValid())
+    if (NumBoids == 0 || Params.BoidCount != NumBoids
+        || !StateBuffers[ReadIndex].IsValid() || !StateBuffers[WriteIndex].IsValid())
     {
         return;
     }
@@ -278,12 +281,10 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
 
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSim"));
 
-    // The read buffer is already persistent; the write buffer is transient and
-    // extracted at the end of the graph to become the next read buffer.
+    // Persistent ping-pong state buffers: read from one, write directly into
+    // the next, then swap. No per-frame transient state buffer allocation.
     FRDGBufferRef InBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[ReadIndex]);
-    FRDGBufferRef OutBuffer = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
-        TEXT("Boids.SimOut"));
+    FRDGBufferRef OutBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[WriteIndex]);
 
     const uint32 GridCellCount = FMath::Max(1u, Params.GridCellCount);
     const uint32 GridSize = FMath::Max(1u, Params.GridSize);
@@ -469,8 +470,6 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             OutBuffer,
             NumBoids * static_cast<uint32>(sizeof(FBoidGPUData)));
     }
-
-    GraphBuilder.QueueBufferExtraction(OutBuffer, &StateBuffers[WriteIndex]);
 
     if (FGPUTimingSlot* TimingSlot = GetFreeTimingSlot())
     {
