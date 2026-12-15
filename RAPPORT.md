@@ -46,6 +46,7 @@ retirer le calcul des collisions sur les boids
 partition spatiale comptée
 version GPU
 Redaction rapport
+retrait gu engine mod pour stat : pas besoin de mesure en us ou ns
 12-16
 captures ici
 
@@ -56,6 +57,7 @@ Versions algo
 - SpatialPartition
 - SpatialPartitionFlat
 - SpatialPartitionFlatParallel
+- GPU
 
 Finding
 
@@ -64,6 +66,7 @@ Recommendations
 Aller plus loin
 Mass framework
 Octree
+Sur ce projet les meilleures implémentation de l'algorithme des Boids sont maintenant GPU bound, ce qui veut dire que c'est le GPU aui consitue le goulot d'étranglement pour le framerate total. Le problème se situe probablement au niveau du renderer dont il faudrait analyser les performance pour comprendre comment en améliorer les performances.
 
 
 La simulation de comportements collectifs (ex. volées d'oiseaux, bancs de 
