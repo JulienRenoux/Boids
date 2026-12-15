@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate PERF_graph.png from PERF_DATA.csv produced by -BoidsBenchmark."""
+"""Generate benchmark_graph.png from benchmark_data.csv produced by -BoidsBenchmark."""
 
 import csv
 import math
@@ -204,7 +204,7 @@ def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False,
     return
 
 
-def make_graph(rows, out_png):
+def make_graph(rows, output_png_path):
     width, height = 1600, 1220
     img = Image.new("RGB", (width, height), (255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -260,16 +260,16 @@ def make_graph(rows, out_png):
         draw.line([lx, ly + 9, lx + 35, ly + 9], fill=color, width=4)
         draw.ellipse([lx + 14, ly + 6, lx + 20, ly + 12], fill=color)
         draw.text((lx + 45, ly), mode, fill=(30, 30, 30), font=font)
-    img.save(out_png)
-    print(f"Wrote {out_png}")
+    img.save(output_png_path)
+    print(f"Wrote {output_png_path}")
 
 
 def main():
-    csv_path = sys.argv[1] if len(sys.argv) > 1 else "PERF_DATA.csv"
-    out_dir = sys.argv[2] if len(sys.argv) > 2 else os.getcwd()
-    rows = load_rows(csv_path)
-    graph_path = os.path.join(out_dir, "PERF_graph.png")
-    make_graph(rows, graph_path)
+    benchmark_data_path = sys.argv[1] if len(sys.argv) > 1 else "benchmark_data.csv"
+    output_dir = sys.argv[2] if len(sys.argv) > 2 else os.getcwd()
+    rows = load_rows(benchmark_data_path)
+    benchmark_graph_path = os.path.join(output_dir, "benchmark_graph.png")
+    make_graph(rows, benchmark_graph_path)
 
 
 if __name__ == "__main__":

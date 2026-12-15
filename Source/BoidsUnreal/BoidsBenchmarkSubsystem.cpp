@@ -219,7 +219,7 @@ void UBoidsBenchmarkSubsystem::OnWorldBeginPlay(UWorld& InWorld)
         return;
     }
 
-    BenchmarkOutputPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("PERF_DATA.csv"));
+    BenchmarkOutputPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("benchmark_data.csv"));
     FParse::Value(FCommandLine::Get(), TEXT("BoidsBenchmarkOutput="), BenchmarkOutputPath);
     BenchmarkOutputPath = FPaths::ConvertRelativePathToFull(BenchmarkOutputPath);
     const FString OutputDirectory = FPaths::GetPath(BenchmarkOutputPath);
@@ -503,7 +503,7 @@ void UBoidsBenchmarkSubsystem::TickBenchmark()
             FPS,
             BenchmarkSampleFrames);
         BenchmarkCsvRows.Add(Row);
-        UE_LOG(LogTemp, Display, TEXT("BOIDS_PERF,%s"), *Row);
+        UE_LOG(LogTemp, Display, TEXT("BOIDS_BENCHMARK,%s"), *Row);
 
         BeginNextBenchmarkCase();
     }

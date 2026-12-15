@@ -9,8 +9,9 @@ UE_ROOT="${UE_ROOT:-/media/lhumein/Data/INF6200/UnrealEngine}"
 UAT="${UE_ROOT}/Engine/Build/BatchFiles/RunUAT.sh"
 CONFIG="${BOIDS_BENCH_CONFIG:-Test}"
 BUILD_DIR="${PROJECT_ROOT}/Builds/Linux${CONFIG}"
-LOG_FILE="${PROJECT_ROOT}/Saved/Logs/BoidsBenchmark.log"
-CSV_FILE="${PROJECT_ROOT}/PERF_DATA.csv"
+BENCHMARK_LOG_FILE="${PROJECT_ROOT}/Saved/Logs/BoidsBenchmark.log"
+BENCHMARK_DATA_FILE="${PROJECT_ROOT}/benchmark_data.csv"
+BENCHMARK_GRAPH_FILE="${PROJECT_ROOT}/benchmark_graph.png"
 
 SKIP_BUILD=0
 for arg in "$@"; do
@@ -61,25 +62,25 @@ if [[ "${BENCHMARK_RUNNER}" == *.sh ]]; then
 fi
 
 echo "Using staged benchmark executable: ${BENCHMARK_RUNNER}"
-rm -f "${CSV_FILE}"
+rm -f "${BENCHMARK_DATA_FILE}" "${BENCHMARK_GRAPH_FILE}"
 
 export DISPLAY="${DISPLAY:-:1}"
 "${BENCHMARK_RUNNER}" \
     -BoidsBenchmark \
-    -BoidsBenchmarkOutput="${CSV_FILE}" \
+    -BoidsBenchmarkOutput="${BENCHMARK_DATA_FILE}" \
     -windowed -ResX=1280 -ResY=720 \
     -log -stdout -NoSplash -nosound -nohmd \
-    > "${LOG_FILE}" 2>&1
+    > "${BENCHMARK_LOG_FILE}" 2>&1
 
-if [[ ! -f "${CSV_FILE}" ]]; then
-    echo "Benchmark did not produce ${CSV_FILE}. See ${LOG_FILE}." >&2
+if [[ ! -f "${BENCHMARK_DATA_FILE}" ]]; then
+    echo "Benchmark did not produce ${BENCHMARK_DATA_FILE}. See ${BENCHMARK_LOG_FILE}." >&2
     exit 1
 fi
 
-python3 "${SCRIPT_DIR}/generate_perf_report.py" \
-    "${CSV_FILE}" \
+python3 "${SCRIPT_DIR}/generate_benchmark_graph.py" \
+    "${BENCHMARK_DATA_FILE}" \
     "${PROJECT_ROOT}"
 
-echo "Benchmark data:    ${CSV_FILE}"
-echo "Benchmark log:     ${LOG_FILE}"
-echo "Benchmark graph:   ${PROJECT_ROOT}/PERF_graph.png"
+echo "Benchmark data:    ${BENCHMARK_DATA_FILE}"
+echo "Benchmark log:     ${BENCHMARK_LOG_FILE}"
+echo "Benchmark graph:   ${BENCHMARK_GRAPH_FILE}"

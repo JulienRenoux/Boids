@@ -114,7 +114,7 @@ Tools/run_benchmark.sh
 ```
 
 The script builds, cooks, stages, and runs the Linux `Test` configuration,
-then generates `PERF_DATA.csv` and `PERF_graph.png`.
+then generates `benchmark_data.csv` and `benchmark_graph.png`.
 
 Reuse an existing staged build:
 
@@ -150,8 +150,8 @@ benchmark can also be given an external configuration file:
 
 Outputs:
 
-- `PERF_DATA.csv`: per-case timing and FPS measurements.
-- `PERF_graph.png`: performance graph generated from the CSV.
+- `benchmark_data.csv`: per-case timing and FPS measurements.
+- `benchmark_graph.png`: performance graph generated from the CSV.
 - `Saved/Logs/BoidsBenchmark.log`: benchmark run log.
 
 ## Packaging
