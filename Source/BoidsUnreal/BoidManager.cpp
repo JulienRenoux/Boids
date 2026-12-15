@@ -165,7 +165,7 @@ void UBoidManager::Tick(float DeltaTime)
 
     {
         SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
-        UpdateCPUBoidActors();
+        UpdateCPUVisualizer();
     }
 
     if(bShowSpatialPartition)
@@ -949,6 +949,36 @@ namespace
         return nullptr;
     }
 
+    struct FBoidVisualInfo
+    {
+        UStaticMesh* Mesh = nullptr;
+        UMaterialInterface* Material = nullptr;
+        FVector MeshScale = FVector::OneVector;
+        FQuat MeshOrientation = FQuat::Identity;
+    };
+
+    FBoidVisualInfo ResolveBoidVisualInfo(UClass* BoidClass)
+    {
+        FBoidVisualInfo Info;
+        Info.Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+
+        if(BoidClass && BoidClass != ABoid::StaticClass())
+        {
+            if(const ABoid* BoidCDO = Cast<ABoid>(BoidClass->GetDefaultObject()))
+            {
+                if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
+                {
+                    Info.Mesh = VisualComponent->GetStaticMesh();
+                    Info.MeshScale = VisualComponent->GetRelativeScale3D();
+                    Info.MeshOrientation = VisualComponent->GetRelativeTransform().GetRotation();
+                    Info.Material = VisualComponent->GetMaterial(0);
+                }
+            }
+        }
+
+        return Info;
+    }
+
 }
 
 void UBoidManager::StartGPUComputeSimulation()
@@ -978,28 +1008,11 @@ void UBoidManager::StartGPUComputeSimulation()
 
     // Same visual as the CPU modes: BP_Boid's mesh/material/scale when
     // available, otherwise the engine cone.
-    UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
-    UMaterialInterface* Material = nullptr;
-    FVector MeshScale = FVector::OneVector;
-    FQuat MeshOrientation = FQuat::Identity;
-    bool bFoundBoidVisual = false;
-
-    // Prefer an explicitly configured boid class, but the native ABoid class
-    // has no mesh of its own: fall through to BP_Boid in that case.
-    if(UClass* BoidClass = BoidClassToSpawn.Get(); BoidClass && BoidClass != ABoid::StaticClass())
-    {
-        if(const ABoid* BoidCDO = Cast<ABoid>(BoidClass->GetDefaultObject()))
-        {
-            if(const UStaticMeshComponent* VisualComponent = FindBoidVisualComponent(BoidCDO))
-            {
-                Mesh = VisualComponent->GetStaticMesh();
-                MeshScale = VisualComponent->GetRelativeScale3D();
-                MeshOrientation = VisualComponent->GetRelativeTransform().GetRotation();
-                Material = VisualComponent->GetMaterial(0);
-                bFoundBoidVisual = true;
-            }
-        }
-    }
+    const FBoidVisualInfo VisualInfo = ResolveBoidVisualInfo(BoidClassToSpawn.Get());
+    UStaticMesh* Mesh = VisualInfo.Mesh;
+    UMaterialInterface* Material = VisualInfo.Material;
+    FVector MeshScale = VisualInfo.MeshScale;
+    FQuat MeshOrientation = VisualInfo.MeshOrientation;
 
     if(!Mesh)
     {
@@ -1158,18 +1171,27 @@ void UBoidManager::UpdateGPUComputeVisualizer()
     GPUComputeVisualizer->UpdateInstances(Transforms);
 }
 
-void UBoidManager::UpdateCPUBoidActors()
+void UBoidManager::UpdateCPUVisualizer()
 {
-    const int32 NumSynced = FMath::Min(Boids.Num(), CPUPositions.Num());
-    for(int32 Index = 0; Index < NumSynced; ++Index)
+    if(!CPUVisualizer || CPUPositions.Num() == 0)
     {
-        if(ABoid* Boid = Boids[Index].Get())
-        {
-            Boid->SetActorLocationAndRotation(
-                CPUPositions[Index], CPUVelocities[Index].Rotation(), false);
-            Boid->CustomVelocity = CPUVelocities[Index];
-        }
+        return;
     }
+
+    TArray<FTransform> Transforms;
+    Transforms.SetNumUninitialized(CPUPositions.Num());
+
+    for(int32 Index = 0; Index < CPUPositions.Num(); ++Index)
+    {
+        const FVector Direction = CPUVelocities[Index].GetSafeNormal();
+        const FQuat Rotation = Direction.IsNearlyZero()
+            ? CPUMeshOrientation
+            : FRotationMatrix::MakeFromX(Direction).ToQuat() * CPUMeshOrientation;
+
+        Transforms[Index] = FTransform(Rotation, CPUPositions[Index], CPUMeshScale);
+    }
+
+    CPUVisualizer->UpdateInstances(Transforms);
 }
 
 void UBoidManager::DestroyAllCPUBoids()
@@ -1181,6 +1203,14 @@ void UBoidManager::DestroyAllCPUBoids()
     FlatGridVelocities.Reset();
     FlatGridSortedStates.Reset();
     FlatGridNewVelocities.Reset();
+    CPUMeshScale = FVector::OneVector;
+    CPUMeshOrientation = FQuat::Identity;
+
+    if(CPUVisualizer)
+    {
+        CPUVisualizer->Destroy();
+        CPUVisualizer = nullptr;
+    }
 
     // Copy first: DestroyActor -> EndPlay -> RemoveBoid mutates Boids.
     TArray<TWeakObjectPtr<ABoid>> BoidsToDestroy = Boids;
@@ -1231,29 +1261,49 @@ void UBoidManager::EnsureCPUBoidCount()
         CPUVelocities[Index] = FMath::VRand() * VMin;
     }
 
-    int32 BoidsAlive = Boids.Num();
-    while(TargetCount > BoidsAlive)
+    const FBoidVisualInfo VisualInfo = ResolveBoidVisualInfo(BoidClassToSpawn.Get());
+    if(TargetCount == 0)
     {
-        const FVector RandomPosition = FMath::RandPointInBox(CachedWorldBounds);
-        AActor* Spawned = World->SpawnActor<AActor>(
-            BoidClassToSpawn, RandomPosition, FRotator::ZeroRotator, FActorSpawnParameters());
-        if(!Spawned)
+        if(CPUVisualizer)
         {
-            break;
+            CPUVisualizer->InitializeInstances(
+                VisualInfo.Mesh, VisualInfo.Material, 0, TArray<FTransform>());
         }
-        ++BoidsAlive;
+        return;
     }
 
-    while(TargetCount < BoidsAlive && Boids.Num() > 0)
+    if(!VisualInfo.Mesh)
     {
-        ABoid* Boid = Boids.Last().Get();
-        Boids.Pop();
-        if(Boid)
-        {
-            World->DestroyActor(Boid);
-        }
-        --BoidsAlive;
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: no mesh available for the CPU boids."));
+        return;
     }
+
+    if(!CPUVisualizer)
+    {
+        CPUVisualizer = World->SpawnActor<ABoidsGPUVisualizer>();
+        if(!CPUVisualizer)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: failed to spawn the CPU visualizer."));
+            return;
+        }
+    }
+
+    CPUMeshScale = VisualInfo.MeshScale;
+    CPUMeshOrientation = VisualInfo.MeshOrientation;
+
+    TArray<FTransform> InitialTransforms;
+    InitialTransforms.SetNumUninitialized(TargetCount);
+
+    for(int32 Index = 0; Index < TargetCount; ++Index)
+    {
+        InitialTransforms[Index] = FTransform(
+            CPUVelocities[Index].Rotation().Quaternion() * CPUMeshOrientation,
+            CPUPositions[Index],
+            CPUMeshScale);
+    }
+
+    CPUVisualizer->InitializeInstances(
+        VisualInfo.Mesh, VisualInfo.Material, TargetCount, InitialTransforms);
 }
 
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)

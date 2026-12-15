@@ -55,7 +55,7 @@ class UBoidManager : public UTickableWorldSubsystem
     void StopGPUComputeSimulation();
     void UpdateGPUComputeVisualizer();
     FBoidsSimParams BuildGPUComputeParams(float DeltaTime);
-    void UpdateCPUBoidActors();
+    void UpdateCPUVisualizer();
     void DestroyAllCPUBoids();
     void EnsureCPUBoidCount();
 
@@ -110,6 +110,12 @@ class UBoidManager : public UTickableWorldSubsystem
 
     UPROPERTY(Transient)
     TObjectPtr<ABoidsGPUVisualizer> GPUComputeVisualizer;
+
+    UPROPERTY(Transient)
+    TObjectPtr<ABoidsGPUVisualizer> CPUVisualizer;
+
+    FVector CPUMeshScale = FVector::OneVector;
+    FQuat CPUMeshOrientation = FQuat::Identity;
 
     FVector GPUComputeMeshScale = FVector::OneVector;
     FQuat GPUComputeMeshOrientation = FQuat::Identity;
