@@ -86,9 +86,14 @@ void UBoidManager::Tick(float DeltaTime)
 
     SET_CYCLE_COUNTER(STAT_GPUBoid, 0);
     SET_CYCLE_COUNTER(STAT_CPUBoids, 0);
-    LastGPUBoidMs = 0.0;
-    LastCPUBoidsMs = 0.0;
-    LastGPUTotalMs = 0.0;
+    const double NowSeconds = FPlatformTime::Seconds();
+    LastFrameStats.FrameMs = LastFrameStatsTimeSeconds > 0.0
+        ? (NowSeconds - LastFrameStatsTimeSeconds) * 1000.0
+        : 0.0;
+    LastFrameStatsTimeSeconds = NowSeconds;
+    LastFrameStats.GPUBoidMs = 0.0;
+    LastFrameStats.CPUBoidsMs = 0.0;
+    LastFrameStats.GPUTotalMs = 0.0;
 
     Super::Tick(DeltaTime);
 
@@ -113,13 +118,13 @@ void UBoidManager::Tick(float DeltaTime)
 
     const uint32 GPUFrameCycles = RHIGetGPUFrameCycles();
     SET_CYCLE_COUNTER(STAT_GPUTotal, GPUFrameCycles);
-    LastGPUTotalMs = static_cast<double>(GPUFrameCycles) * FPlatformTime::GetSecondsPerCycle() * 1000.0;
+    LastFrameStats.GPUTotalMs = static_cast<double>(GPUFrameCycles) * FPlatformTime::GetSecondsPerCycle() * 1000.0;
 
     const uint64 CPUBoidsStartCycles = FPlatformTime::Cycles64();
     auto FinishCPUBoids = [this, CPUBoidsStartCycles]()
     {
         const uint64 CPUBoidsCycles = FPlatformTime::Cycles64() - CPUBoidsStartCycles;
-        LastCPUBoidsMs = static_cast<double>(CPUBoidsCycles) * FPlatformTime::GetSecondsPerCycle64() * 1000.0;
+        LastFrameStats.CPUBoidsMs = static_cast<double>(CPUBoidsCycles) * FPlatformTime::GetSecondsPerCycle64() * 1000.0;
         SET_CYCLE_COUNTER(STAT_CPUBoids, static_cast<int64>(CPUBoidsCycles));
     };
 
@@ -160,7 +165,7 @@ void UBoidManager::Tick(float DeltaTime)
         }
         SET_CYCLE_COUNTER(STAT_GPUBoid,
             static_cast<int64>((GPUComputeLastTimeMs / 1000.0) / FPlatformTime::GetSecondsPerCycle64()));
-        LastGPUBoidMs = GPUComputeLastTimeMs;
+        LastFrameStats.GPUBoidMs = GPUComputeLastTimeMs;
 
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
         {
@@ -1563,9 +1568,9 @@ void UBoidManager::TickBenchmark()
     }
 
     ++BenchmarkSampleFrames;
-    BenchmarkSumCPUBoidsMs += LastCPUBoidsMs;
-    BenchmarkSumGPUBoidMs += LastGPUBoidMs;
-    BenchmarkSumGPUTotalMs += LastGPUTotalMs;
+    BenchmarkSumCPUBoidsMs += GetLastFrameStats().CPUBoidsMs;
+    BenchmarkSumGPUBoidMs += GetLastFrameStats().GPUBoidMs;
+    BenchmarkSumGPUTotalMs += GetLastFrameStats().GPUTotalMs;
     BenchmarkSumFrameMs += FrameMs;
 
     const double Elapsed = Now - BenchmarkSampleStartTime;

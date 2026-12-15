@@ -14,6 +14,14 @@ class ABoidsGPUVisualizer;
 class ABoidsWorld;
 class FBoidsGPUSim;
 
+struct FBoidsFrameStats
+{
+    double CPUBoidsMs = 0.0;
+    double GPUBoidMs = 0.0;
+    double GPUTotalMs = 0.0;
+    double FrameMs = 0.0;
+};
+
 UCLASS(MinimalAPI)
 class UBoidManager : public UTickableWorldSubsystem
 {
@@ -29,6 +37,8 @@ class UBoidManager : public UTickableWorldSubsystem
 
     void AddBoid(TObjectPtr<ABoid>);
     void RemoveBoid(TObjectPtr<ABoid>);
+
+    const FBoidsFrameStats& GetLastFrameStats() const { return LastFrameStats; }
 
     private:
     struct FBoidGridState
@@ -148,9 +158,8 @@ class UBoidManager : public UTickableWorldSubsystem
     double BenchmarkSumGPUBoidMs = 0.0;
     double BenchmarkSumGPUTotalMs = 0.0;
     double BenchmarkSumFrameMs = 0.0;
-    double LastCPUBoidsMs = 0.0;
-    double LastGPUBoidMs = 0.0;
-    double LastGPUTotalMs = 0.0;
+    FBoidsFrameStats LastFrameStats;
+    double LastFrameStatsTimeSeconds = 0.0;
     TArray<FBenchmarkCase> BenchmarkCases;
     TArray<FString> BenchmarkCsvRows;
     FString BenchmarkOutputPath;
