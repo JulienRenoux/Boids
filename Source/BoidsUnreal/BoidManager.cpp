@@ -22,18 +22,21 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 DECLARE_STATS_GROUP(TEXT("BoidsStats"), STATGROUP_Boids, STATCAT_Advanced);
-DECLARE_CYCLE_STAT(TEXT("BoidManagerTick"), STAT_BoidManagerTick, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridWork"), STAT_FlatGridWork, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridParallelWork"), STAT_FlatGridParallelWork, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridBuild"), STAT_FlatGridBuild, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridSort"), STAT_FlatGridSort, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("GPUComputeUpdate"), STAT_GPUComputeUpdate, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("GPUComputeSim"), STAT_GPUComputeSim, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("GPUFrame"), STAT_GPUFrame, STATGROUP_Boids);
-DECLARE_CYCLE_STAT(TEXT("VisualizerUpdate"), STAT_VisualizerUpdate, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("GPUTotal"), STAT_GPUTotal, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("GPUBoid"), STAT_GPUBoid, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("CPUBoids"), STAT_CPUBoids, STATGROUP_Boids);
+
+DECLARE_STATS_GROUP(TEXT("BoidsDetail"), STATGROUP_BoidsDetail, STATCAT_Advanced);
+DECLARE_CYCLE_STAT(TEXT("BoidManagerTick"), STAT_BoidManagerTick, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridWork"), STAT_FlatGridWork, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridParallelWork"), STAT_FlatGridParallelWork, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridBuild"), STAT_FlatGridBuild, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridSort"), STAT_FlatGridSort, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("GPUComputeUpdate"), STAT_GPUComputeUpdate, STATGROUP_BoidsDetail);
+DECLARE_CYCLE_STAT(TEXT("VisualizerUpdate"), STAT_VisualizerUpdate, STATGROUP_BoidsDetail);
 
 static TAutoConsoleVariable<int32> CVarBoidsWorkModeOverride(
     TEXT("Boids.WorkModeOverride"),
@@ -74,6 +77,9 @@ void UBoidManager::Tick(float DeltaTime)
 {
     SCOPE_CYCLE_COUNTER(STAT_BoidManagerTick);
 
+    SET_CYCLE_COUNTER(STAT_GPUBoid, 0);
+    SET_CYCLE_COUNTER(STAT_CPUBoids, 0);
+
     Super::Tick(DeltaTime);
 
     // Console-driven mode switch, convenient for headless benchmark runs.
@@ -95,7 +101,14 @@ void UBoidManager::Tick(float DeltaTime)
 
     RefreshWorldBounds();
 
-    SET_CYCLE_COUNTER(STAT_GPUFrame, RHIGetGPUFrameCycles());
+    SET_CYCLE_COUNTER(STAT_GPUTotal, RHIGetGPUFrameCycles());
+
+    const uint64 CPUBoidsStartCycles = FPlatformTime::Cycles64();
+    auto FinishCPUBoids = [CPUBoidsStartCycles]()
+    {
+        SET_CYCLE_COUNTER(STAT_CPUBoids,
+            static_cast<int64>(FPlatformTime::Cycles64() - CPUBoidsStartCycles));
+    };
 
     if(WorkMode == EBoidsWorkMode::GPUCompute)
     {
@@ -106,6 +119,7 @@ void UBoidManager::Tick(float DeltaTime)
 
         if(!GPUComputeSim.IsValid())
         {
+            FinishCPUBoids();
             return;
         }
 
@@ -115,6 +129,7 @@ void UBoidManager::Tick(float DeltaTime)
         {
             StopGPUComputeSimulation();
             StartGPUComputeSimulation();
+            FinishCPUBoids();
             return;
         }
 
@@ -128,7 +143,7 @@ void UBoidManager::Tick(float DeltaTime)
         {
             GPUComputeLastTimeMs = GPUTimeMs;
         }
-        SET_CYCLE_COUNTER(STAT_GPUComputeSim,
+        SET_CYCLE_COUNTER(STAT_GPUBoid,
             static_cast<int64>((GPUComputeLastTimeMs / 1000.0) / FPlatformTime::GetSecondsPerCycle64()));
 
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
@@ -137,6 +152,7 @@ void UBoidManager::Tick(float DeltaTime)
             UpdateGPUComputeVisualizer();
         }
 
+        FinishCPUBoids();
         return;
     }
 
@@ -167,6 +183,8 @@ void UBoidManager::Tick(float DeltaTime)
         SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
         UpdateCPUVisualizer();
     }
+
+    FinishCPUBoids();
 
     if(bShowSpatialPartition)
     {
