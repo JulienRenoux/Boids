@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+
 #include "BoidsBenchmarkSubsystem.generated.h"
 
 class UBoidManager;
@@ -12,10 +13,10 @@ class UBoidsBenchmarkSubsystem : public UTickableWorldSubsystem
     GENERATED_BODY()
 
 public:
-    virtual void OnWorldBeginPlay(UWorld& InWorld) override;
-    virtual void Tick(float DeltaTime) override;
-    virtual bool IsTickable() const override { return bBenchmarkActive || bBenchmarkComplete; }
-    virtual TStatId GetStatId() const override;
+    void OnWorldBeginPlay(UWorld& InWorld) override;
+    void Tick(float DeltaTime) override;
+    bool IsTickable() const override { return bBenchmarkActive || bBenchmarkComplete; }
+    TStatId GetStatId() const override;
 
 private:
     struct FBenchmarkCase
@@ -34,8 +35,13 @@ private:
     int32 BenchmarkCaseIndex = -1;
     int32 BenchmarkWarmupFrames = 0;
     int32 BenchmarkSampleFrames = 0;
+    int32 BenchmarkWarmupFrameTarget = 5;
+    int32 BenchmarkMinSampleFrames = 60;
     double BenchmarkCaseStartTime = 0.0;
     double BenchmarkSampleStartTime = 0.0;
+    double BenchmarkWarmupSeconds = 0.15;
+    double BenchmarkMinSampleSeconds = 3.0;
+    double BenchmarkMaxSampleSeconds = 7.5;
     double BenchmarkSumCPUBoidsMs = 0.0;
     double BenchmarkSumGPUBoidMs = 0.0;
     double BenchmarkSumGPUTotalMs = 0.0;
