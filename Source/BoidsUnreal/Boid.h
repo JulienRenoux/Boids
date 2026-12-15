@@ -22,8 +22,5 @@ class ABoid : public AActor
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TObjectPtr<UStaticMeshComponent> MeshComponent;
     
-    FVector GetCustomVelocity() const { return CustomVelocity; }
-
-    FVector CustomVelocity;
     private:
 };

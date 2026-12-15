@@ -4,7 +4,6 @@
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, BoidsShaders);
 
-IMPLEMENT_GLOBAL_SHADER(FBoidsSimCS, "/Project/BoidsSim.usf", "MainCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FBoidsGridClearCS, "/Project/BoidsGrid.usf", "ClearGridCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FBoidsGridCountCS, "/Project/BoidsGrid.usf", "CountGridCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FBoidsGridScanBlocksCS, "/Project/BoidsGrid.usf", "ScanBlocksCS", SF_Compute);

@@ -36,7 +36,9 @@ class UBoidManager : public UTickableWorldSubsystem
     void Deinitialize() override;
     TStatId GetStatId() const override;
 
+    /** @deprecated Legacy ABoid actor registration kept for compatibility; simulation uses CPUSimulation arrays. */
     void AddBoid(TObjectPtr<ABoid>);
+    /** @deprecated Legacy ABoid actor unregistration kept for compatibility. */
     void RemoveBoid(TObjectPtr<ABoid>);
 
     const FBoidsFrameStats& GetLastFrameStats() const { return LastFrameStats; }
@@ -58,6 +60,7 @@ class UBoidManager : public UTickableWorldSubsystem
     void EnsureCPUBoidCount();
 
 
+    /** @deprecated Legacy ABoid actor list kept for compatibility; simulation no longer uses ABoid actors. */
     TArray<TWeakObjectPtr<ABoid>>Boids;
     FBoidsCPUSimulation CPUSimulation;
 

@@ -1,7 +1,6 @@
 #include "BoidManager.h"
 #include "BoidsCPUSimulation.h"
 
-#include "Async/ParallelFor.h"
 #include "BoidsInstancedVisualizer.h"
 #include "BoidsGPUSim.h"
 #include "BoidsWorld.h"
@@ -196,11 +195,13 @@ TStatId UBoidManager::GetStatId() const
     RETURN_QUICK_DECLARE_CYCLE_STAT(UBoidManager, STATGROUP_Tickables);
 }
 
+// Deprecated legacy actor registration kept for compatibility with ABoid callers.
 void UBoidManager::AddBoid(TObjectPtr<ABoid> InBoid)
 {
     Boids.Add(MakeWeakObjectPtr(InBoid));
 }
 
+// Deprecated legacy actor unregistration kept for compatibility with ABoid callers.
 void UBoidManager::RemoveBoid(TObjectPtr<ABoid> InBoid)
 {
     Boids.Remove(InBoid);

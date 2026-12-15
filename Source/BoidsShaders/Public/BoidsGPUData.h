@@ -5,7 +5,7 @@
 #include "Math/Vector4.h"
 
 /**
- * Mirror of the struct declared in Shaders/BoidsSim.usf.
+ * Mirror of the struct declared in Shaders/BoidsGrid.usf.
  * Positions are stored relative to the world-boundary center to keep the
  * float32 shader math precise, and the struct is padded to 32 bytes so the
  * structured-buffer stride matches the HLSL layout exactly.
