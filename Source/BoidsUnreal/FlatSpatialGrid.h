@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Math/Box.h"
 #include "Math/IntVector.h"
+#include "BoidsGridConfig.h"
 
 /**
  * Uniform 3D grid over an axis-aligned box, stored as one flat counting-sorted array.
@@ -21,17 +22,7 @@
 struct FFlatSpatialGrid
 {
 public:
-    /** Minimum corner of the grid. */
-    FVector BoundsMin = FVector::ZeroVector;
-
-    /** Edge length of one cell, in world units. */
-    float CellSize = 1.f;
-
-    /** Number of cells along each axis. */
-    int32 GridSize = 1;
-
-    /** Total number of cells: GridSize^3. */
-    int32 CellCount = 0;
+    FBoidsGridConfig Config;
 
     /**
      * CellCount + 1 entries.
@@ -57,37 +48,19 @@ public:
      */
     void Configure(const FBox& Bounds, float InCellSize)
     {
-        static constexpr int32 MaxGridSize = 128;
-
-        float NewCellSize = FMath::Max(InCellSize, 1.f);
-        const float SpanX = Bounds.Max.X - Bounds.Min.X;
-        const float SpanY = Bounds.Max.Y - Bounds.Min.Y;
-        const float SpanZ = Bounds.Max.Z - Bounds.Min.Z;
-        const float Span = FMath::Max3(SpanX, SpanY, SpanZ);
-        int32 NewGridSize = FMath::Max(1, FMath::CeilToInt32(Span / NewCellSize));
-
-        if (NewGridSize > MaxGridSize)
-        {
-            // Larger cells still cover the same volume; neighbours stay reachable.
-            NewGridSize = MaxGridSize;
-            NewCellSize = FMath::Max(NewCellSize, Span / static_cast<float>(MaxGridSize));
-        }
-
-        if (bConfigured
-            && NewGridSize == GridSize
-            && NewCellSize == CellSize
-            && Bounds.Min.Equals(BoundsMin))
+        const FBoidsGridConfig NewConfig = FBoidsGridConfig::FromBounds(Bounds, InCellSize);
+        if(bConfigured
+            && NewConfig.GridSize == Config.GridSize
+            && NewConfig.CellSize == Config.CellSize
+            && NewConfig.BoundsMin.Equals(Config.BoundsMin))
         {
             return;
         }
 
-        BoundsMin = Bounds.Min;
-        CellSize = NewCellSize;
-        GridSize = NewGridSize;
-        CellCount = GridSize * GridSize * GridSize;
+        Config = NewConfig;
 
-        CellStarts.SetNumZeroed(CellCount + 1);
-        Cursors.SetNumUninitialized(CellCount);
+        CellStarts.SetNumZeroed(Config.CellCount + 1);
+        Cursors.SetNumUninitialized(Config.CellCount);
         Items.Reset();
 
         bConfigured = true;
@@ -100,7 +73,7 @@ public:
     void Build(const TArray<FVector>& Positions)
     {
         checkSlow(bConfigured);
-        checkSlow(CellStarts.Num() == CellCount + 1);
+        checkSlow(CellStarts.Num() == Config.CellCount + 1);
 
         const int32 Num = Positions.Num();
 
@@ -116,16 +89,16 @@ public:
 
         // 2. Prefix sum: counts -> start offsets.
         int32 Running = 0;
-        for (int32 Cell = 0; Cell < CellCount; ++Cell)
+        for (int32 Cell = 0; Cell < Config.CellCount; ++Cell)
         {
             const int32 Count = CellStarts[Cell];
             CellStarts[Cell] = Running;
             Running += Count;
         }
-        CellStarts[CellCount] = Running;
+        CellStarts[Config.CellCount] = Running;
 
         // 3. Scatter item indices into their cell's block.
-        for (int32 Cell = 0; Cell < CellCount; ++Cell)
+        for (int32 Cell = 0; Cell < Config.CellCount; ++Cell)
         {
             Cursors[Cell] = CellStarts[Cell];
         }
@@ -137,37 +110,37 @@ public:
         }
 
         checkSlow(CellStarts[0] == 0);
-        checkSlow(CellStarts[CellCount] == Num);
+        checkSlow(CellStarts[Config.CellCount] == Num);
         checkSlow(Items.Num() == Num);
     }
 
     /** Cell coordinates of a position, clamped to the grid on every axis. */
     FIntVector CellCoords(const FVector& Position) const
     {
-        const int32 Max = GridSize - 1;
+        const int32 Max = Config.GridSize - 1;
         return FIntVector(
-            FMath::Clamp(FMath::FloorToInt32((Position.X - BoundsMin.X) / CellSize), 0, Max),
-            FMath::Clamp(FMath::FloorToInt32((Position.Y - BoundsMin.Y) / CellSize), 0, Max),
-            FMath::Clamp(FMath::FloorToInt32((Position.Z - BoundsMin.Z) / CellSize), 0, Max));
+            FMath::Clamp(FMath::FloorToInt32((Position.X - Config.BoundsMin.X) / Config.CellSize), 0, Max),
+            FMath::Clamp(FMath::FloorToInt32((Position.Y - Config.BoundsMin.Y) / Config.CellSize), 0, Max),
+            FMath::Clamp(FMath::FloorToInt32((Position.Z - Config.BoundsMin.Z) / Config.CellSize), 0, Max));
     }
 
     /** Flattened cell index. Layout is Y major, then X, then Z. */
     int32 CellIndex(const FVector& Position) const
     {
         const FIntVector Coords = CellCoords(Position);
-        return (Coords.Y * GridSize + Coords.X) * GridSize + Coords.Z;
+        return (Coords.Y * Config.GridSize + Coords.X) * Config.GridSize + Coords.Z;
     }
 
     /** World-space center of a cell. */
     FVector GetCellCenter(int32 Cell) const
     {
-        const int32 Z = Cell % GridSize;
-        const int32 X = (Cell / GridSize) % GridSize;
-        const int32 Y = Cell / (GridSize * GridSize);
-        return BoundsMin + FVector(
-            (static_cast<float>(X) + 0.5f) * CellSize,
-            (static_cast<float>(Y) + 0.5f) * CellSize,
-            (static_cast<float>(Z) + 0.5f) * CellSize);
+        const int32 Z = Cell % Config.GridSize;
+        const int32 X = (Cell / Config.GridSize) % Config.GridSize;
+        const int32 Y = Cell / (Config.GridSize * Config.GridSize);
+        return Config.BoundsMin + FVector(
+            (static_cast<float>(X) + 0.5f) * Config.CellSize,
+            (static_cast<float>(Y) + 0.5f) * Config.CellSize,
+            (static_cast<float>(Z) + 0.5f) * Config.CellSize);
     }
 
     /** Half-open slot range [OutBegin, OutEnd) owned by Cell. */
@@ -186,7 +159,7 @@ public:
     void ForEachSlotNear(const FVector& Position, Fn&& Visit) const
     {
         const FIntVector C = CellCoords(Position);
-        const int32 Max = GridSize - 1;
+        const int32 Max = Config.GridSize - 1;
 
         const int32 X0 = FMath::Max(C.X - 1, 0);
         const int32 X1 = FMath::Min(C.X + 1, Max);
@@ -201,7 +174,7 @@ public:
             {
                 for (int32 Z = Z0; Z <= Z1; ++Z)
                 {
-                    const int32 Cell = (Y * GridSize + X) * GridSize + Z;
+                    const int32 Cell = (Y * Config.GridSize + X) * Config.GridSize + Z;
                     const int32 Begin = CellStarts[Cell];
                     const int32 End = CellStarts[Cell + 1];
                     for (int32 Slot = Begin; Slot < End; ++Slot)
@@ -224,8 +197,9 @@ public:
     }
 
     int32 NumItems() const { return Items.Num(); }
-    int32 GetGridSize() const { return GridSize; }
-    float GetCellSize() const { return CellSize; }
+    int32 GetGridSize() const { return Config.GridSize; }
+    float GetCellSize() const { return Config.CellSize; }
+    int32 GetCellCount() const { return Config.CellCount; }
 
 private:
     bool bConfigured = false;
