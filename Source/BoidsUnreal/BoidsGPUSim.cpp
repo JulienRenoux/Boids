@@ -111,7 +111,6 @@ struct FBoidsGPUSim::FState
     void CreateResources(FRHICommandListImmediate& RHICmdList, const TArray<FBoidGPUData>& InitialStates, bool bIsReset);
     void RunFrame(FRHICommandListImmediate& RHICmdList, const FBoidsSimParams& Params);
     void PollReadbacks();
-    void EnsureGridBuffers(FRHICommandListImmediate& RHICmdList, uint32 GridCellCount);
     void ReleaseResources();
 };
 
@@ -176,53 +175,6 @@ void FBoidsGPUSim::FState::CreateResources(
     GraphBuilder.Execute();
 }
 
-void FBoidsGPUSim::FState::EnsureGridBuffers(FRHICommandListImmediate& RHICmdList, uint32 GridCellCount)
-{
-    const uint32 ScanBlockCount = (GridCellCount + 255u) / 256u;
-    if (GridCellStartsBuffer.IsValid()
-        && GridCursorsBuffer.IsValid()
-        && GridBlockTotalsBuffer.IsValid()
-        && GridSortedIndicesBuffer.IsValid()
-        && GridSortedBoidsBuffer.IsValid()
-        && GridBufferCellCount == GridCellCount
-        && GridBufferBoidCount == NumBoids)
-    {
-        return;
-    }
-
-    GridCellStartsBuffer = nullptr;
-    GridCursorsBuffer = nullptr;
-    GridBlockTotalsBuffer = nullptr;
-    GridSortedIndicesBuffer = nullptr;
-    GridSortedBoidsBuffer = nullptr;
-    GridBufferCellCount = GridCellCount;
-    GridBufferBoidCount = NumBoids;
-
-    FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsGridBuffersInit"));
-    FRDGBufferRef CellStarts = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount + 1u),
-        TEXT("Boids.GridCellStarts"));
-    FRDGBufferRef Cursors = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), GridCellCount),
-        TEXT("Boids.GridCursors"));
-    FRDGBufferRef BlockTotals = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), ScanBlockCount),
-        TEXT("Boids.GridBlockTotals"));
-    FRDGBufferRef SortedIndices = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumBoids),
-        TEXT("Boids.GridSortedIndices"));
-    FRDGBufferRef SortedBoids = GraphBuilder.CreateBuffer(
-        FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
-        TEXT("Boids.GridSortedBoids"));
-
-    GraphBuilder.QueueBufferExtraction(CellStarts, &GridCellStartsBuffer);
-    GraphBuilder.QueueBufferExtraction(Cursors, &GridCursorsBuffer);
-    GraphBuilder.QueueBufferExtraction(BlockTotals, &GridBlockTotalsBuffer);
-    GraphBuilder.QueueBufferExtraction(SortedIndices, &GridSortedIndicesBuffer);
-    GraphBuilder.QueueBufferExtraction(SortedBoids, &GridSortedBoidsBuffer);
-    GraphBuilder.Execute();
-}
-
 void FBoidsGPUSim::FState::PollReadbacks()
 {
     for (FReadbackSlot& Slot : Readbacks)
@@ -264,21 +216,65 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
 
     const FBoidsGridDispatchParams Grid = MakeGridDispatchParams(Params, NumBoids);
 
-    // Persistent spatial-grid buffers: allocate them once and reuse them
-    // across frames instead of creating transient RDG buffers every frame.
-    EnsureGridBuffers(RHICmdList, Grid.GridCellCount);
-
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSim"));
 
     // Persistent ping-pong state buffers: read from one, write directly into
     // the next, then swap. No per-frame transient state buffer allocation.
     FRDGBufferRef InBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[ReadIndex]);
     FRDGBufferRef OutBuffer = GraphBuilder.RegisterExternalBuffer(StateBuffers[WriteIndex]);
-    FRDGBufferRef CellStartsBuffer = GraphBuilder.RegisterExternalBuffer(GridCellStartsBuffer);
-    FRDGBufferRef CursorsBuffer = GraphBuilder.RegisterExternalBuffer(GridCursorsBuffer);
-    FRDGBufferRef BlockTotalsBuffer = GraphBuilder.RegisterExternalBuffer(GridBlockTotalsBuffer);
-    FRDGBufferRef SortedIndicesBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedIndicesBuffer);
-    FRDGBufferRef SortedBoidsBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedBoidsBuffer);
+
+    // Reuse persistent grid buffers across frames. On the first frame (or if
+    // grid/boid counts change), create them in this graph so the passes cause
+    // RDG to allocate them, then extract them for reuse next frame.
+    const bool bReuseGridBuffers = GridCellStartsBuffer.IsValid()
+        && GridCursorsBuffer.IsValid()
+        && GridBlockTotalsBuffer.IsValid()
+        && GridSortedIndicesBuffer.IsValid()
+        && GridSortedBoidsBuffer.IsValid()
+        && GridBufferCellCount == Grid.GridCellCount
+        && GridBufferBoidCount == NumBoids;
+
+    FRDGBufferRef CellStartsBuffer = nullptr;
+    FRDGBufferRef CursorsBuffer = nullptr;
+    FRDGBufferRef BlockTotalsBuffer = nullptr;
+    FRDGBufferRef SortedIndicesBuffer = nullptr;
+    FRDGBufferRef SortedBoidsBuffer = nullptr;
+
+    if(bReuseGridBuffers)
+    {
+        CellStartsBuffer = GraphBuilder.RegisterExternalBuffer(GridCellStartsBuffer);
+        CursorsBuffer = GraphBuilder.RegisterExternalBuffer(GridCursorsBuffer);
+        BlockTotalsBuffer = GraphBuilder.RegisterExternalBuffer(GridBlockTotalsBuffer);
+        SortedIndicesBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedIndicesBuffer);
+        SortedBoidsBuffer = GraphBuilder.RegisterExternalBuffer(GridSortedBoidsBuffer);
+    }
+    else
+    {
+        const uint32 ScanBlockCount = FMath::Max(1u, (Grid.GridCellCount + 255u) / 256u);
+        FRDGBufferRef NewCellStarts = GraphBuilder.CreateBuffer(
+            FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), Grid.GridCellCount + 1u),
+            TEXT("Boids.GridCellStarts"));
+        FRDGBufferRef NewCursors = GraphBuilder.CreateBuffer(
+            FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), Grid.GridCellCount),
+            TEXT("Boids.GridCursors"));
+        FRDGBufferRef NewBlockTotals = GraphBuilder.CreateBuffer(
+            FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), ScanBlockCount),
+            TEXT("Boids.GridBlockTotals"));
+        FRDGBufferRef NewSortedIndices = GraphBuilder.CreateBuffer(
+            FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumBoids),
+            TEXT("Boids.GridSortedIndices"));
+        FRDGBufferRef NewSortedBoids = GraphBuilder.CreateBuffer(
+            FRDGBufferDesc::CreateStructuredDesc(sizeof(FBoidGPUData), NumBoids),
+            TEXT("Boids.GridSortedBoids"));
+
+        CellStartsBuffer = NewCellStarts;
+        CursorsBuffer = NewCursors;
+        BlockTotalsBuffer = NewBlockTotals;
+        SortedIndicesBuffer = NewSortedIndices;
+        SortedBoidsBuffer = NewSortedBoids;
+        GridBufferCellCount = Grid.GridCellCount;
+        GridBufferBoidCount = NumBoids;
+    }
 
     {
         FBoidsGridClearCS::FParameters* PassParameters =
@@ -396,6 +392,17 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
             ComputeShader,
             PassParameters,
             FComputeShaderUtils::GetGroupCount(static_cast<int32>(Grid.BoidCount), 256));
+    }
+
+    if (!bReuseGridBuffers)
+    {
+        // Must be queued after the passes above: RDG validates at queue time
+        // that the resource has been produced by at least one pass.
+        GraphBuilder.QueueBufferExtraction(CellStartsBuffer, &GridCellStartsBuffer);
+        GraphBuilder.QueueBufferExtraction(CursorsBuffer, &GridCursorsBuffer);
+        GraphBuilder.QueueBufferExtraction(BlockTotalsBuffer, &GridBlockTotalsBuffer);
+        GraphBuilder.QueueBufferExtraction(SortedIndicesBuffer, &GridSortedIndicesBuffer);
+        GraphBuilder.QueueBufferExtraction(SortedBoidsBuffer, &GridSortedBoidsBuffer);
     }
 
     // Read back the new state if a slot is free. If all slots are busy we skip
