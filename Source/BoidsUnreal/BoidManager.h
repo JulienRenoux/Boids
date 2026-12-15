@@ -137,35 +137,8 @@ class UBoidManager : public UTickableWorldSubsystem
     FBox GPUComputeLastBounds = FBox(ForceInit);
     uint32 GPUComputeFrameIndex = 0;
 
-    struct FBenchmarkCase
-    {
-        int32 ModeIndex = 0;
-        int32 BoidCount = 0;
-        FString ModeName;
-    };
-
-    void StartBenchmarkIfRequested();
-    void BeginNextBenchmarkCase();
-    void TickBenchmark();
-
-    bool bBenchmarkActive = false;
-    bool bBenchmarkComplete = false;
-    bool bBenchmarkMeasuring = false;
-    int32 BenchmarkCaseIndex = -1;
-    int32 BenchmarkWarmupFrames = 0;
-    int32 BenchmarkSampleFrames = 0;
-    double BenchmarkCaseStartTime = 0.0;
-    double BenchmarkSampleStartTime = 0.0;
-    double BenchmarkLastFrameTime = 0.0;
-    double BenchmarkSumCPUBoidsMs = 0.0;
-    double BenchmarkSumGPUBoidMs = 0.0;
-    double BenchmarkSumGPUTotalMs = 0.0;
-    double BenchmarkSumFrameMs = 0.0;
     FBoidsFrameStats LastFrameStats;
     double LastFrameStatsTimeSeconds = 0.0;
-    TArray<FBenchmarkCase> BenchmarkCases;
-    TArray<FString> BenchmarkCsvRows;
-    FString BenchmarkOutputPath;
 
     void ApplySettings(UBoidsSettings* Settings);
 };
