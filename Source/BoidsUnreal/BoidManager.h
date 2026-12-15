@@ -2,7 +2,7 @@
 
 #include "BoidsUnreal/BoidsSettings.h"
 #include "BoidsGPUData.h"
-#include "BoidsCPUSimulation.h"
+#include "BoidsCPUSim.h"
 #include "CoreMinimal.h"
 #include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -79,7 +79,7 @@ class UBoidManager : public UTickableWorldSubsystem
 
     /** @deprecated Legacy ABoid actor list kept for compatibility; simulation no longer uses ABoid actors. */
     TArray<TWeakObjectPtr<ABoid>>Boids;
-    FBoidsCPUSimulation CPUSimulation;
+    FBoidsCPUSim CPUSimulation;
 
 
 

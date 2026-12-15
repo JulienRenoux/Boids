@@ -1,5 +1,5 @@
 #include "BoidManager.h"
-#include "BoidsCPUSimulation.h"
+#include "BoidsCPUSim.h"
 
 #include "BoidsInstancedVisualizer.h"
 #include "BoidsGPUSim.h"
@@ -314,7 +314,7 @@ void UBoidManager::DrawGridDebug()
 
 void UBoidManager::SyncCPUSimulationParameters()
 {
-    FBoidsCPUSimulation::FParameters Parameters;
+    FBoidsCPUSim::FParameters Parameters;
     Parameters.WorldBounds = CachedWorldBounds;
     Parameters.WorldCenter = CachedWorldCenter;
     Parameters.VMin = RuntimeConfig.VMin;

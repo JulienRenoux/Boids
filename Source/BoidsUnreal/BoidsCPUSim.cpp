@@ -1,4 +1,4 @@
-#include "BoidsCPUSimulation.h"
+#include "BoidsCPUSim.h"
 
 #include "Async/ParallelFor.h"
 #include "Stats/Stats.h"
@@ -12,7 +12,7 @@ DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_BoidsDet
 DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_BoidsDetail);
 DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_BoidsDetail);
 
-void FBoidsCPUSimulation::Step(EBoidsWorkMode Mode, float DeltaTime)
+void FBoidsCPUSim::Step(EBoidsWorkMode Mode, float DeltaTime)
 {
     switch(Mode)
     {
@@ -38,7 +38,7 @@ void FBoidsCPUSimulation::Step(EBoidsWorkMode Mode, float DeltaTime)
     }
 }
 
-void FBoidsCPUSimulation::Resize(int32 TargetCount, const FBox& Bounds, float InVMin)
+void FBoidsCPUSim::Resize(int32 TargetCount, const FBox& Bounds, float InVMin)
 {
     const int32 PreviousCount = CPUPositions.Num();
     CPUPositions.SetNum(TargetCount);
@@ -51,7 +51,7 @@ void FBoidsCPUSimulation::Resize(int32 TargetCount, const FBox& Bounds, float In
     }
 }
 
-void FBoidsCPUSimulation::Reset()
+void FBoidsCPUSim::Reset()
 {
     CPUPositions.Reset();
     CPUVelocities.Reset();
@@ -73,7 +73,7 @@ namespace
     }
 }
 
-FVector FBoidsCPUSimulation::ApplyWorldBoundaries(const FVector& BoidLocation)
+FVector FBoidsCPUSim::ApplyWorldBoundaries(const FVector& BoidLocation)
 {
     FVector CourseCorrection = FVector::ZeroVector;
 
@@ -101,7 +101,7 @@ FVector FBoidsCPUSimulation::ApplyWorldBoundaries(const FVector& BoidLocation)
     return CourseCorrection;
 }
 
-FVector FBoidsCPUSimulation::GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside)
+FVector FBoidsCPUSim::GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside)
 {
     if (bIsInside = Box.IsInside(Point);
         !bIsInside)
@@ -134,7 +134,7 @@ FVector FBoidsCPUSimulation::GetClosestPointOnBoxSurface(const FBox& Box, const 
     return BestPoint;
 }
 
-void FBoidsCPUSimulation::MoveBoid(int32 Index, const FVector& Velocity, float DeltaTime)
+void FBoidsCPUSim::MoveBoid(int32 Index, const FVector& Velocity, float DeltaTime)
 {
     if(!CPUPositions.IsValidIndex(Index) || !CPUVelocities.IsValidIndex(Index))
     {
@@ -145,7 +145,7 @@ void FBoidsCPUSimulation::MoveBoid(int32 Index, const FVector& Velocity, float D
     CPUVelocities[Index] = Velocity;
 }
 
-void FBoidsCPUSimulation::ParallelWork(float DeltaTime)
+void FBoidsCPUSim::ParallelWork(float DeltaTime)
 {
     const int32 Num = CPUPositions.Num();
     TArray<FVector> NewVelocities;
@@ -238,7 +238,7 @@ namespace
     };
 }
 
-void FBoidsCPUSimulation::ParallelWorkFlat(float DeltaTime)
+void FBoidsCPUSim::ParallelWorkFlat(float DeltaTime)
 {
     const int32 Num = CPUPositions.Num();
     if(Num == 0)
@@ -343,7 +343,7 @@ void FBoidsCPUSimulation::ParallelWorkFlat(float DeltaTime)
     }
 }
 
-void FBoidsCPUSimulation::SequentialWork(float DeltaTime)
+void FBoidsCPUSim::SequentialWork(float DeltaTime)
 {
     const int32 Num = CPUPositions.Num();
     for(int32 Index = 0; Index < Num; ++Index)
@@ -404,7 +404,7 @@ void FBoidsCPUSimulation::SequentialWork(float DeltaTime)
 }
 
 // bad cache locally + memory churn
-void FBoidsCPUSimulation::SpatialParitionWork(float DeltaTime)
+void FBoidsCPUSim::SpatialParitionWork(float DeltaTime)
 {
     const FBox Bounds = Parameters.WorldBounds.IsValid ? Parameters.WorldBounds : Parameters.FallbackBounds;
     const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(Parameters.NeighbourDistanceCheck));
@@ -534,7 +534,7 @@ void FBoidsCPUSimulation::SpatialParitionWork(float DeltaTime)
     }
 }
 
-int32 FBoidsCPUSimulation::PrepareFlatGrid()
+int32 FBoidsCPUSim::PrepareFlatGrid()
 {
     if(!Parameters.bHasWorldBoundaries || CPUPositions.Num() == 0 ||
         !FMath::IsFinite(Parameters.NeighbourDistanceCheck) || Parameters.NeighbourDistanceCheck <= 0.f)
@@ -578,7 +578,7 @@ int32 FBoidsCPUSimulation::PrepareFlatGrid()
     return NumBoids;
 }
 
-FVector FBoidsCPUSimulation::ComputeFlatGridVelocity(int32 Slot) const
+FVector FBoidsCPUSim::ComputeFlatGridVelocity(int32 Slot) const
 {
     const FBoidGridState& Self = FlatGridSortedStates[Slot];
     if(Self.Index == INDEX_NONE)
@@ -631,7 +631,7 @@ FVector FBoidsCPUSimulation::ComputeFlatGridVelocity(int32 Slot) const
         + Parameters.CohesionWeight * CohesionVector;
 }
 
-void FBoidsCPUSimulation::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
+void FBoidsCPUSim::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
 {
     SCOPE_CYCLE_COUNTER(STAT_FlatGridIntegrate);
 
@@ -659,7 +659,7 @@ void FBoidsCPUSimulation::IntegrateFlatGrid(int32 NumBoids, float DeltaTime)
     }
 }
 
-void FBoidsCPUSimulation::FlatGridWork(float DeltaTime)
+void FBoidsCPUSim::FlatGridWork(float DeltaTime)
 {
     SCOPE_CYCLE_COUNTER(STAT_FlatGridWork);
 
@@ -681,7 +681,7 @@ void FBoidsCPUSimulation::FlatGridWork(float DeltaTime)
     IntegrateFlatGrid(NumBoids, DeltaTime);
 }
 
-void FBoidsCPUSimulation::FlatGridParallelWork(float DeltaTime)
+void FBoidsCPUSim::FlatGridParallelWork(float DeltaTime)
 {
     SCOPE_CYCLE_COUNTER(STAT_FlatGridParallelWork);
 

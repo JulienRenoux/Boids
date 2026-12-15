@@ -5,7 +5,7 @@
 #include "FlatSpatialGrid.h"
 
 /** Owns the CPU boid simulation state and work modes. */
-struct FBoidsCPUSimulation
+struct FBoidsCPUSim
 {
 public:
     struct FParameters
