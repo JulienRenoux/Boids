@@ -2,6 +2,7 @@
 
 #include "BoidsUnreal/BoidsSettings.h"
 #include "BoidsGPUData.h"
+#include "BoidsCPUSimulation.h"
 #include "CoreMinimal.h"
 #include "Math/MathFwd.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -44,26 +45,12 @@ class UBoidManager : public UTickableWorldSubsystem
     bool IsSimulationReady() const;
 
     private:
-    struct FBoidGridState
-    {
-        FVector Position = FVector::ZeroVector;
-        FVector Velocity = FVector::ZeroVector;
-        int32 Index = INDEX_NONE;
-    };
 
-    FVector ApplyWorldBoundaries(const FVector& BoidLocation);
-    FVector GetClosestPointOnBoxSurface(const FBox& Box, const FVector& Point, bool& bIsInside);
-    void MoveBoid(int32 Index, const FVector& Velocity, float DeltaTime);
 
-    void ParallelWork(float DeltaTime);
-    void ParallelWorkFlat(float DeltaTime);
-    void SequentialWork(float DeltaTime);
-    void SpatialParitionWork(float DeltaTime);
-    void FlatGridWork(float DeltaTime);
-    void FlatGridParallelWork(float DeltaTime);
     void DrawGridDebug();
 
     void RefreshWorldBounds();
+    void SyncCPUSimulationParameters();
     void StartGPUComputeSimulation();
     void StopGPUComputeSimulation();
     void UpdateGPUComputeVisualizer();
@@ -72,21 +59,11 @@ class UBoidManager : public UTickableWorldSubsystem
     void DestroyAllCPUBoids();
     void EnsureCPUBoidCount();
 
-    int32 PrepareFlatGrid();
-    FVector ComputeFlatGridVelocity(int32 Slot) const;
-    void IntegrateFlatGrid(int32 NumBoids, float DeltaTime);
 
     TArray<TWeakObjectPtr<ABoid>>Boids;
-    TArray<TArray<int32>>SpatialPartition;
+    FBoidsCPUSimulation CPUSimulation;
 
-    TArray<FVector> CPUPositions;
-    TArray<FVector> CPUVelocities;
 
-    FFlatSpatialGrid FlatGrid;
-    TArray<FVector> FlatGridPositions;
-    TArray<FVector> FlatGridVelocities;
-    TArray<FBoidGridState> FlatGridSortedStates;
-    TArray<FVector> FlatGridNewVelocities;
 
     FBox CachedWorldBounds = FBox(ForceInit);
     FVector CachedWorldCenter = FVector::ZeroVector;
