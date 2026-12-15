@@ -69,17 +69,16 @@ def nice_log_ticks(vmin, vmax):
     hi = math.ceil(math.log10(vmax))
     if lo == hi:
         hi += 1
-    ticks = [10.0 ** e for e in range(lo, hi + 1)]
-    # Add 2/5 subdivisions if few ticks
-    if len(ticks) <= 3:
-        sub = []
-        for e in range(lo, hi):
-            for m in (2, 5):
+    if hi - lo <= 2:
+        ticks = []
+        for e in range(lo, hi + 1):
+            for m in (1, 2, 5):
                 v = m * (10.0 ** e)
-                if vmin <= v <= vmax:
-                    sub.append(v)
-        ticks.extend(sub)
-        ticks.sort()
+                if 10.0 ** lo <= v <= 10.0 ** hi:
+                    ticks.append(v)
+        ticks = sorted(set(ticks))
+    else:
+        ticks = [10.0 ** e for e in range(lo, hi + 1)]
     return lo, hi, ticks
 
 
@@ -121,7 +120,7 @@ def fmt_tick(v):
     return f"{v:.0e}"
 
 
-def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False, font=None, bold=None, height_legend=False):
+def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False, font=None, bold=None, height_legend=False, x_min=None, y_max=None, log_y_bounds=None):
     left, top, right, bottom = box
     plot_left = left + 75
     plot_right = right - 20
@@ -143,7 +142,8 @@ def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False,
         def map_x(v):
             return plot_left + (math.log10(v) - lxmin) / (lxmax - lxmin) * pw
     else:
-        xmin_plot, xmax_plot = 0.0, xmax * 1.05
+        xmin_plot = 0.0 if x_min is None else float(x_min)
+        xmax_plot = xmax * 1.05
         xticks = nice_linear_ticks(xmin_plot, xmax_plot)
 
         def map_x(v):
@@ -154,14 +154,22 @@ def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False,
         return
     ymin, ymax = min(all_y), max(all_y)
     if log_y:
-        ly_lo, ly_hi, yticks = nice_log_ticks(ymin, ymax)
-        ymin_plot = 10.0 ** ly_lo
-        ymax_plot = 10.0 ** ly_hi
+        if log_y_bounds is not None:
+            ymin_plot, ymax_plot = log_y_bounds
+            ly_lo = math.log10(ymin_plot)
+            ly_hi = math.log10(ymax_plot)
+            _, _, all_ticks = nice_log_ticks(ymin_plot, ymax_plot)
+            yticks = [t for t in all_ticks if ymin_plot <= t <= ymax_plot]
+        else:
+            ly_lo, ly_hi, yticks = nice_log_ticks(ymin, ymax)
+            ymin_plot = 10.0 ** ly_lo
+            ymax_plot = 10.0 ** ly_hi
 
         def map_y(v):
             return plot_bottom - (math.log10(max(v, ymin_plot)) - ly_lo) / (ly_hi - ly_lo) * ph
     else:
-        ymin_plot, ymax_plot = 0.0, ymax * 1.05
+        ymin_plot = 0.0
+        ymax_plot = float(y_max) if y_max is not None else ymax * 1.05
         span = ymax_plot - ymin_plot or 1.0
         yticks = nice_linear_ticks(ymin_plot, ymax_plot)
 
@@ -205,7 +213,7 @@ def draw_panel(draw, box, title, xvals, yvals_by_mode, log_x=False, log_y=False,
 
 
 def make_graph(rows, output_png_path):
-    width, height = 1600, 1220
+    width, height = 1600, 1540
     img = Image.new("RGB", (width, height), (255, 255, 255))
     draw = ImageDraw.Draw(img)
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -222,11 +230,13 @@ def make_graph(rows, output_png_path):
     for r in sorted(rows, key=lambda r: (r["ModeIndex"], r["Boids"])):
         data[r["Mode"]].append(r)
 
-    def series_for(field, modes=None):
+    def series_for(field, modes=None, min_boids=None):
         xvals = {}
         yvals = {}
         for mode in (modes if modes is not None else MODE_NAMES):
             rs = data.get(mode, [])
+            if min_boids is not None:
+                rs = [r for r in rs if r["Boids"] >= min_boids]
             if not rs:
                 continue
             xvals[mode] = [r["Boids"] for r in rs]
@@ -236,16 +246,33 @@ def make_graph(rows, output_png_path):
     margin = 40
     gap = 40
     box_w = (width - 2 * margin - gap) / 2
-    box_h = 470
+    box_h = 400
+    row1_top = margin
+    row2_top = row1_top + box_h + gap
+    row3_top = row2_top + box_h + gap
     boxes = [
-        ((margin, margin, margin + box_w, margin + box_h), "CPUBoids (ms, linear)", "CPUBoidsMs", None),
-        ((margin + box_w + gap, margin, margin + box_w * 2 + gap, margin + box_h), "GPUTotal (ms, linear)", "GPUTotalMs", None),
-        ((margin, margin + box_h + gap, margin + box_w, margin + box_h * 2 + gap), "GPUBoid (ms, linear, GPU only)", "GPUBoidMs", ["GPUCompute"]),
-        ((margin + box_w + gap, margin + box_h + gap, margin + box_w * 2 + gap, margin + box_h * 2 + gap), "FPS (linear)", "FPS", None),
+        dict(box=(margin, row1_top, margin + box_w, row1_top + box_h), title="CPUBoids (ms, linear)", field="CPUBoidsMs", modes=None),
+        dict(box=(margin + box_w + gap, row1_top, margin + box_w * 2 + gap, row1_top + box_h), title="GPUTotal (ms, linear)", field="GPUTotalMs", modes=None),
+        dict(box=(margin, row2_top, margin + box_w, row2_top + box_h), title="GPUBoid (ms, linear, GPU only)", field="GPUBoidMs", modes=["GPUCompute"]),
+        dict(box=(margin + box_w + gap, row2_top, margin + box_w * 2 + gap, row2_top + box_h), title="FPS (log)", field="FPS", modes=None, log_y=True, log_y_bounds=(5.0, 100.0)),
+        dict(box=(margin, row3_top, width - margin, row3_top + box_h), title="FPS 50k-100k (linear, zoom)", field="FPS", modes=None, min_boids=50000, x_min=45000.0, y_max=20.0),
     ]
-    for box, title, field, modes in boxes:
-        xvals, yvals = series_for(field, modes)
-        draw_panel(draw, box, title, xvals, yvals, log_x=False, log_y=False, font=small, bold=font)
+    for panel in boxes:
+        xvals, yvals = series_for(panel["field"], panel.get("modes"), panel.get("min_boids"))
+        draw_panel(
+            draw,
+            panel["box"],
+            panel["title"],
+            xvals,
+            yvals,
+            log_x=False,
+            log_y=panel.get("log_y", False),
+            font=small,
+            bold=font,
+            x_min=panel.get("x_min"),
+            y_max=panel.get("y_max"),
+            log_y_bounds=panel.get("log_y_bounds"),
+        )
     # Shared legend at bottom
     legend_y = height - 100
     draw.text((margin, legend_y - 25), "Modes", fill=(20, 20, 20), font=font)
