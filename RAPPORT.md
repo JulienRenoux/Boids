@@ -4,7 +4,7 @@
 
 La simulation de comportements collectifs, comme les volées d'oiseaux ou les bancs de poissons, repose sur des interactions locales entre agents. Le modèle des Boids de Craig Reynolds [1] applique trois règles, séparation, alignement et cohésion, à chaque agent en fonction de ses voisins. Dans son implantation directe, chaque boid examine l'ensemble des autres boids à chaque pas de temps. Le coût est quadratique en fonction du nombre d'agents et devient un goulot d'étranglement pour le processeur lorsque la population augmente.
 
-Unreal Engine propose plusieurs mécanismes de parallélisme, notamment `ParallelFor` et `ParallelForWithTaskContext` dans le Task Graph, le framework Mass et les compute shaders exécutés via le Render Dependency Graph (RDG). La documentation technique décrit ces outils séparément. Les comparaisons quantitatives sur une même charge de simulation restent limitées, en particulier lorsque le rendu et la simulation partagent le même frame budget. Une modification du temps de simulation n'a d'effet sur le framerate que si elle se situe dans la partie de la trame qui limite le débit.
+Unreal Engine propose plusieurs mécanismes de parallélisme, notamment `ParallelFor` et `ParallelForWithTaskContext` dans le Task Graph, le framework Mass et les compute shaders exécutés via le Render Dependency Graph (RDG). La documentation technique décrit ces outils séparément. Les comparaisons quantitatives sur une même charge de simulation restent limitées, en particulier lorsque le rendu et la simulation partagent le même frame budget. Une modification du temps de simulation n'a d'effet sur le temps de frame que si elle se situe dans la partie de la frame qui limite le débit.
 
 L'objectif principal de cette étude est d'évaluer empiriquement l'impact des mécanismes de parallélisme d'Unreal Engine sur les performances d'une simulation de Boids. Cet objectif se décompose en cinq sous-objectifs:
 
@@ -14,9 +14,9 @@ L'objectif principal de cette étude est d'évaluer empiriquement l'impact des m
 4. Mesurer les gains de performance selon plusieurs échelles de population.
 5. Formuler des recommandations de conception pour le choix des architectures parallèles.
 
-La démarche expérimentale comporte trois phases. La première est une revue de la littérature consacrée au modèle des Boids, aux approches parallèles et aux implantations GPU existantes [1], [4], [7], [8], [9], [10]. La deuxième couvre l'implémentation du prototype sous Unreal Engine 5.8.3 sur Linux, avec une version séquentielle puis six variantes parallèles. La troisième est l'analyse comparative des temps de calcul CPU, des temps GPU et des temps de trame pour des populations allant de 500 à 100 000 boids.
+La démarche expérimentale comporte trois phases. La première est une revue de la littérature consacrée au modèle des Boids, aux approches parallèles et aux implantations GPU existantes [1], [4], [7], [8], [9], [10]. La deuxième couvre l'implémentation du prototype sous Unreal Engine 5.8.3 sur Linux, avec une version séquentielle puis six variantes parallèles. La troisième est l'analyse comparative des temps de calcul CPU, des temps GPU et des temps de frame pour des populations allant de 500 à 100 000 boids.
 
-Le projet est organisé en deux modules C++. `BoidsUnreal` contient la logique de simulation, les réglages, le visualiseur instancié, le HUD et le sous-système de benchmark. `BoidsShaders` déclare les shaders globaux utilisés par la version GPU. Le point d'entrée de la simulation est `UBoidManager`, un `UTickableWorldSubsystem` qui lit le Data Asset `DA_BoidsSettings`, met à jour les paramètres d'exécution et pilote la simulation CPU ou GPU à chaque trame.
+Le projet est organisé en deux modules C++. `BoidsUnreal` contient la logique de simulation, les réglages, le visualiseur instancié, le HUD et le sous-système de benchmark. `BoidsShaders` déclare les shaders globaux utilisés par la version GPU. Le point d'entrée de la simulation est `UBoidManager`, un `UTickableWorldSubsystem` qui lit le Data Asset `DA_BoidsSettings`, met à jour les paramètres d'exécution et pilote la simulation CPU ou GPU à chaque frame.
 
 La capture ci-dessous montre le mode `FlatGridParallel` avec 20 000 boids pendant 20 secondes.
 
@@ -69,7 +69,7 @@ La simulation CPU est isolée dans la structure `FBoidsCPUSim`. Elle conserve le
 
 Le rendu utilise `ABoidsInstancedVisualizer`, qui contient un `UInstancedStaticMeshComponent`. Chaque boid correspond à une instance de maillage. Les transformations sont construites à partir des positions et des vitesses, avec une rotation alignée sur la direction du mouvement. L'orientation provient soit du maillage de `ABoid`, soit d'un cône par défaut. Le composant est configuré sans collision, sans ombre et sans contribution à la navigation. Les transformations sont envoyées par `BatchUpdateInstancesTransforms`.
 
-La version GPU est gérée par `FBoidsGPUSim`. Elle envoie une commande de rendu par trame, exécute le graphe de compute shaders sur le thread de rendu et récupère les résultats de manière asynchrone. Le visualiseur reçoit les états GPU issus du dernier readback disponible. Les positions stockées côté GPU sont relatives au centre de la boîte englobante afin de conserver une précision suffisante en float32.
+La version GPU est gérée par `FBoidsGPUSim`. Elle envoie une commande de rendu par frame, exécute le graphe de compute shaders sur le thread de rendu et récupère les résultats de manière asynchrone. Le visualiseur reçoit les états GPU issus du dernier readback disponible. Les positions stockées côté GPU sont relatives au centre de la boîte englobante afin de conserver une précision suffisante en float32.
 
 Le sous-système `UBoidsBenchmarkSubsystem` pilote les campagnes de mesure lorsque l'application est lancée avec l'argument `-BoidsBenchmark`. Il lit la liste des couples mode et population dans `Config/DefaultGame.ini`, ou dans un fichier externe passé par `-BoidsBenchmarkConfig`. Il écrit les résultats dans `benchmark_data.csv`. Le script `Tools/generate_benchmark_graph.py` produit `benchmark_graph.png` à partir de ce CSV. Le script `Tools/run_benchmark.sh` enchaîne la compilation, le cook, le staging Linux et l'exécution du benchmark.
 
@@ -138,7 +138,7 @@ Pour chaque boid, le mode parcourt les 27 cellules voisines, filtre les indices 
 
 `FlatSpatialGrid` remplace les listes par cellule par une structure contiguë fondée sur un tri par comptage. La configuration est fournie par `FBoidsGridConfig`. Si le nombre de cellules par axe dépasse `MaxGridSize = 128`, la taille de cellule est augmentée pour respecter la limite, ce qui ne remet pas en cause la couverture du rayon de voisinage.
 
-La construction comporte trois étapes. La première compte les boids par cellule dans `CellStarts`. La deuxième effectue une somme préfixe exclusive pour transformer les comptes en offsets de début. La troisième répartit les indices dans `Items` à l'aide de curseurs `Cursors`. Les tampons sont conservés et réutilisés entre les trames lorsque la configuration ne change pas.
+La construction comporte trois étapes. La première compte les boids par cellule dans `CellStarts`. La deuxième effectue une somme préfixe exclusive pour transformer les comptes en offsets de début. La troisième répartit les indices dans `Items` à l'aide de curseurs `Cursors`. Les tampons sont conservés et réutilisés entre les frames lorsque la configuration ne change pas.
 
 Après la construction, les états des boids sont copiés dans `FlatGridSortedStates`, dans l'ordre des cellules. Cette copie aligne position, vitesse et indice original dans un tableau contigu. Le calcul des forces parcourt la grille triée, puis `IntegrateFlatGrid` écrit les nouvelles vitesses et positions dans les tableaux d'origine. La recherche de voisins utilise les 27 cellules autour de la position du boid. La taille de cellule étant supérieure ou égale au rayon de voisinage, cette couronne contient tous les voisins pertinents.
 
@@ -150,7 +150,7 @@ La préparation de la grille, qui comprend le comptage, la somme préfixe, la r�
 
 ### GPUCompute
 
-La version GPU déplace l'ensemble du pas de simulation dans des compute shaders déclarés dans `Source/BoidsShaders` et implémentés dans `Shaders/BoidsGrid.usf`. Le chemin d'une trame comprend sept passes:
+La version GPU déplace l'ensemble du pas de simulation dans des compute shaders déclarés dans `Source/BoidsShaders` et implémentés dans `Shaders/BoidsGrid.usf`. Le chemin d'une frame comprend sept passes:
 
 1. `BoidsGridClear` remet à zéro les comptes et les curseurs de cellule.
 2. `BoidsGridCount` compte les boids par cellule avec des ajouts atomiques.
@@ -160,7 +160,7 @@ La version GPU déplace l'ensemble du pas de simulation dans des compute shaders
 6. `BoidsGridScatter` répartit les indices et les états des boids dans les tableaux triés avec des curseurs atomiques.
 7. `BoidsGridCompute` recherche les voisins dans les 27 cellules, applique les trois règles, la correction de frontière et le bornage, puis écrit position et vitesse dans le tampon de sortie.
 
-Les états GPU sont stockés dans une structure de 32 octets, `FBoidGPUData`, composée de deux `float4` pour la position et la vitesse. Trois tampons d'état sont conservés et utilisés en alternance. Les tampons de grille sont créés lors de la première trame, puis réutilisés tant que le nombre de boids et la taille de grille restent identiques. Trois emplacements de readback permettent de récupérer l'état sans bloquer le thread de rendu. Lorsqu'aucun emplacement n'est libre, la copie est ignorée pour la trame courante plutôt que de provoquer une attente. Le temps GPU est mesuré par requêtes de timestamp encadrant l'exécution du graphe.
+Les états GPU sont stockés dans une structure de 32 octets, `FBoidGPUData`, composée de deux `float4` pour la position et la vitesse. Trois tampons d'état sont conservés et utilisés en alternance. Les tampons de grille sont créés lors de la première frame, puis réutilisés tant que le nombre de boids et la taille de grille restent identiques. Trois emplacements de readback permettent de récupérer l'état sans bloquer le thread de rendu. Lorsqu'aucun emplacement n'est libre, la copie est ignorée pour la frame courante plutôt que de provoquer une attente. Le temps GPU est mesuré par requêtes de timestamp encadrant l'exécution du graphe.
 
 La grille GPU partage la configuration `FBoidsGridConfig` avec la grille CPU. La dimension maximale est également de 128 cellules par axe. La taille de cellule est fixée par `NeighbourDistanceCheck`. La version GPU conserve les mêmes règles et la même correction de frontière que la version CPU, avec des fonctions équivalentes dans le shader.
 
@@ -180,7 +180,7 @@ Les mesures ont été réalisées sur la configuration matérielle et logicielle
 | API graphique | Vulkan 1.3.275, RHI SM5 |
 | Moteur | Unreal Engine 5.8.3 |
 
-Le benchmark s'exécute sur un build Linux `Test` stagé, en fenêtre 1280 × 720. La synchronisation verticale est désactivée et `t.MaxFPS` est fixé à 0. Chaque cas commence par une phase de chauffe d'au moins 5 trames et 0,15 s. La mesure dure au moins 60 trames et 3 s, avec une durée maximale de 7,5 s. Chaque changement de mode ou de population réinitialise la simulation. Les valeurs reportées sont des moyennes par trame sur les trames mesurées. Les données brutes se trouvent dans `benchmark_data.csv` et le graphique dans `benchmark_graph.png`.
+Le benchmark s'exécute sur un build Linux `Test` stagé, en fenêtre 1280 × 720. La synchronisation verticale est désactivée et `t.MaxFPS` est fixé à 0. Chaque cas commence par une phase de chauffe d'au moins 5 frames et 0,15 s. La mesure dure au moins 60 frames et 3 s, avec une durée maximale de 7,5 s. Chaque changement de mode ou de population réinitialise la simulation. Les valeurs reportées sont des moyennes par frame sur les frames mesurées. Les données brutes se trouvent dans `benchmark_data.csv` et le graphique dans `benchmark_graph.png`.
 
 Les statistiques utilisées sont les suivantes.
 
@@ -188,7 +188,7 @@ Les statistiques utilisées sont les suivantes.
 | --- | --- |
 | `CPUBoidsMs` | Temps CPU mesuré dans `UBoidManager::Tick` autour du pas de simulation et de la mise à jour du visualiseur |
 | `GPUBoidMs` | Temps GPU du graphe de simulation, mesuré par requêtes de timestamp en mode `GPUCompute` |
-| `GPUTotalMs` | Temps GPU de la trame complète, issu des compteurs de cycles du RHI |
+| `GPUTotalMs` | Temps GPU de la frame complète, issu des compteurs de cycles du RHI |
 | `FrameMs` | Intervalle entre deux appels à `UBoidManager::Tick` |
 | `FPS` | `1000 / FrameMs` moyen |
 
@@ -200,13 +200,13 @@ Les statistiques utilisées sont les suivantes.
 
 ### Mesures à 10 000 boids
 
-La version séquentielle atteint 104,95 ms par trame à 10 000 boids, soit 9,53 FPS. Le coût CPU passe de 0,416 ms à 500 boids à 103,977 ms à 10 000 boids. Entre 1 000 et 10 000 boids, pour un facteur 10 sur la population, le coût CPU est multiplié par 78,4, ce qui est proche d'une croissance quadratique.
+La version séquentielle atteint 104,95 ms par frame à 10 000 boids, soit 9,53 FPS. Le coût CPU passe de 0,416 ms à 500 boids à 103,977 ms à 10 000 boids. Entre 1 000 et 10 000 boids, pour un facteur 10 sur la population, le coût CPU est multiplié par 78,4, ce qui est proche d'une croissance quadratique.
 
 `Parallel` réduit le coût CPU à 14,376 ms à 10 000 boids, soit un facteur 7,23 par rapport à `Sequential`, et porte le framerate à 42,41 FPS. Le gain reste inférieur au nombre de threads logiques disponibles, ici 16, en raison de la partie séquentielle, de la mise à jour du visualiseur, des coûts de synchronisation et de la pression sur le cache et la bande passante mémoire.
 
 `ParallelFlat` est plus lent que `Parallel` sur tous les points mesurés. À 10 000 boids, il consomme 33,013 ms contre 14,376 ms pour `Parallel`, soit environ 2,3 fois plus. L'espace de travail par contexte de tâche et la fusion des accumulateurs annulent le gain attendu du découpage plus fin des paires.
 
-Les deux modes à grille réduisent le coût CPU à 6,945 ms pour `SpatialParition` et 5,200 ms pour `FlatGrid`, soit respectivement 15,0 et 20,0 fois moins que `Sequential`. `FlatGridParallel` descend à 1,727 ms, soit 60,2 fois moins que `Sequential` et 3,0 fois moins que `FlatGrid`. À cette population, `FrameMs` reste compris entre 23,390 ms et 24,602 ms pour les cinq modes parallèles, ce qui montre que les écarts de temps de simulation inférieurs à environ 1 ms ont un effet limité sur le framerate. Le mode `GPUCompute` affiche un temps de simulation GPU de 0,372 ms et un coût CPU de 0,711 ms, pour une trame de 24,602 ms.
+Les deux modes à grille réduisent le coût CPU à 6,945 ms pour `SpatialParition` et 5,200 ms pour `FlatGrid`, soit respectivement 15,0 et 20,0 fois moins que `Sequential`. `FlatGridParallel` descend à 1,727 ms, soit 60,2 fois moins que `Sequential` et 3,0 fois moins que `FlatGrid`. À cette population, `FrameMs` reste compris entre 23,390 ms et 24,602 ms pour les cinq modes parallèles, ce qui montre que les écarts de temps de simulation inférieurs à environ 1 ms ont un effet limité sur le temps de frame. Le mode `GPUCompute` affiche un temps de simulation GPU de 0,372 ms et un coût CPU de 0,711 ms, pour une frame de 24,602 ms.
 
 ### Montée en charge
 
@@ -214,9 +214,9 @@ Les deux modes à grille réduisent le coût CPU à 6,945 ms pour `SpatialPariti
 
 La croissance du coût entre 10 000 et 100 000 boids est inférieure à un facteur 10 pour plusieurs modes à grille: le coût CPU est multiplié par 20,4 pour `SpatialParition`, par 16,6 pour `FlatGrid`, par 12,5 pour `FlatGridParallel` et par 9,85 pour le chemin CPU de `GPUCompute`. Le temps de simulation GPU passe de 0,372 ms à 10 000 boids à 15,188 ms à 100 000 boids, soit un facteur 40,8. Cette croissance provient du nombre moyen de voisins par cellule, qui augmente avec la densité puisque le volume du monde et le rayon de voisinage sont fixes.
 
-À 100 000 boids, les temps de trame des modes à grille et du mode GPU deviennent très proches du temps GPU total. `GPUCompute` réduit le coût CPU du chemin de simulation à 7,003 ms et exécute la simulation en 15,188 ms sur le GPU. Le temps GPU total atteint toutefois 117,811 ms et la trame 119,368 ms, soit 8,38 FPS. `FlatGridParallel` obtient 105,846 ms de trame et 9,45 FPS avec 21,618 ms de calcul CPU. `FlatGrid` obtient le meilleur temps de trame à cette population avec 105,126 ms et 9,51 FPS. L'écart entre `GPUCompute` et `FlatGridParallel` sur le temps de trame, environ 13,5 ms, est du même ordre que le temps de simulation GPU de 15,188 ms. Le déplacement du calcul sur le GPU ajoute donc une charge à un GPU déjà limitant à forte population.
+À 100 000 boids, les temps de frame des modes à grille et du mode GPU deviennent très proches du temps GPU total. `GPUCompute` réduit le coût CPU du chemin de simulation à 7,003 ms et exécute la simulation en 15,188 ms sur le GPU. Le temps GPU total atteint toutefois 117,811 ms et temps de frame 119,368 ms, soit 8,38 FPS. `FlatGridParallel` obtient 105,846 ms de frame et 9,45 FPS avec 21,618 ms de calcul CPU. `FlatGrid` obtient le meilleur temps de frame à cette population avec 105,126 ms et 9,51 FPS. L'écart entre `GPUCompute` et `FlatGridParallel` sur le temps de frame, environ 13,5 ms, est du même ordre que le temps de simulation GPU de 15,188 ms. Le déplacement du calcul sur le GPU ajoute donc une charge à un GPU déjà limitant à forte population.
 
-À 500 boids, les temps de trame de tous les modes se situent entre 14,039 ms et 15,070 ms. La simulation ne représente qu'une fraction faible de la trame, et les écarts de performance entre modes restent limités. À 30 000 boids, `SpatialParition`, `FlatGrid` et `FlatGridParallel` se situent entre 40,884 ms et 41,528 ms de trame. À partir de 40 000 boids, les temps GPU totaux dépassent largement les temps CPU des modes à grille et deviennent le facteur dominant du framerate.
+À 500 boids, les temps de frame de tous les modes se situent entre 14,039 ms et 15,070 ms. La simulation ne représente qu'une fraction faible de la frame, et les écarts de performance entre modes restent limités. À 30 000 boids, `SpatialParition`, `FlatGrid` et `FlatGridParallel` se situent entre 40,884 ms et 41,528 ms de frame. À partir de 40 000 boids, les temps GPU totaux dépassent largement les temps CPU des modes à grille et deviennent le facteur dominant du temps de frame.
 
 Les mesures proviennent d'une seule exécution par cas. Les écarts inférieurs à environ 1 ms entre modes doivent être considérés comme du bruit de mesure. Le benchmark ne fournit pas d'intervalle de confiance ni de répétition intercalée des modes.
 
@@ -230,11 +230,11 @@ Les mesures proviennent d'une seule exécution par cas. Les écarts inférieurs 
 
 4. Utiliser une grille spatiale fondée sur un tableau trié par comptage dès que la population dépasse quelques milliers de boids. `FlatGridParallel` réduit le coût CPU d'un facteur 60,2 à 10 000 boids et conserve 21,618 ms à 100 000 boids. Cette structure supprime les allocations par cellule et améliore la localité mémoire par rapport aux listes dynamiques de `SpatialParition`.
 
-5. Ne pas déduire le gain de framerate du seul temps de simulation. À 100 000 boids, `FlatGridParallel` utilise 21,618 ms de CPU mais la trame dure 105,846 ms à cause du rendu. Toute optimisation du calcul en dessous de ce plancher GPU n'améliore pas le framerate.
+5. Ne pas déduire le gain de temps de frame du seul temps de simulation. À 100 000 boids, `FlatGridParallel` utilise 21,618 ms de CPU mais la frame dure 105,846 ms à cause du rendu. Toute optimisation du calcul en dessous de ce plancher GPU n'améliore pas le temps de frame.
 
-6. Réserver `GPUCompute` aux situations où le thread CPU est le facteur limitant et où le GPU dispose d'une marge. Sur la GTX 970 à 100 000 boids, le mode GPU ajoute 15,188 ms de calcul GPU à une trame déjà limitée par le rendu et réduit le framerate par rapport à `FlatGrid` et `FlatGridParallel`. À 10 000 boids, les temps de trame des modes avancés sont pratiquement identiques.
+6. Réserver `GPUCompute` aux situations où le thread CPU est le facteur limitant et où le GPU dispose d'une marge. Sur la GTX 970 à 100 000 boids, le mode GPU ajoute 15,188 ms de calcul GPU à une frame déjà limitée par le rendu et réduit le temps de frame par rapport à `FlatGrid` et `FlatGridParallel`. À 10 000 boids, les temps de frame des modes avancés sont pratiquement identiques.
 
-7. Mesurer systématiquement le temps CPU du chemin de simulation, le temps GPU de la simulation, le temps GPU de la trame et le temps de trame complet. Ces quatre indicateurs permettent de distinguer un gain de calcul d'un gain réel sur le framerate.
+7. Mesurer systématiquement le temps CPU du chemin de simulation, le temps GPU de la simulation, le temps GPU de la frame et le temps de frame complet. Ces quatre indicateurs permettent de distinguer un gain de calcul d'un gain réel sur le temps de frame.
 
 8. Conserver une architecture séparant la simulation, la configuration et le rendu. Le partage de `FBoidsGridConfig` entre CPU et GPU, la centralisation de la configuration dans `FBoidsRuntimeConfig`, l'usage d'instances de maillage et la réutilisation des tampons de grille limitent les divergences de comportement et les coûts d'allocation.
 
@@ -248,7 +248,7 @@ Les mesures proviennent d'une seule exécution par cas. Les écarts inférieurs 
 
 4. Profiler le rendu des instances. À 100 000 boids, le temps GPU total atteint 104,502 ms en `FlatGridParallel` et 117,811 ms en `GPUCompute`, alors que la simulation représente une part réduite de ce temps. Il faut analyser le coût du rendu des instances, de la mise à jour des transformations, des matériaux et des passes de post-traitement pour identifier le goulot réel.
 
-5. Supprimer le readback complet des positions pour le rendu GPU. Le mode actuel récupère chaque trame les états des boids pour mettre à jour le composant d'instances. Une représentation directement consommée par le pipeline de rendu, par exemple des instances mises à jour sur GPU ou une étape de vertex dédiée, éviterait ce transfert et la reconstruction des transformations côté CPU.
+5. Supprimer le readback complet des positions pour le rendu GPU. Le mode actuel récupère chaque frame les états des boids pour mettre à jour le composant d'instances. Une représentation directement consommée par le pipeline de rendu, par exemple des instances mises à jour sur GPU ou une étape de vertex dédiée, éviterait ce transfert et la reconstruction des transformations côté CPU.
 
 6. Répéter les campagnes de mesure sur plusieurs exécutions, avec un ordre de modes aléarisé ou intercalé, et ajouter les intervalles de confiance. Tester également la sensibilité aux paramètres de voisinage, à la taille du monde, au nombre de coeurs et au modèle de carte graphique.
 
