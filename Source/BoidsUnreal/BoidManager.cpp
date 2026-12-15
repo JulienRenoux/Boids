@@ -1155,6 +1155,18 @@ FBoidsSimParams UBoidManager::BuildGPUComputeParams(float DeltaTime)
     Params.GridSize = static_cast<uint32>(GridSize);
     Params.GridCellCount = static_cast<uint32>(GridSize * GridSize * GridSize);
 
+    if(Params.FrameIndex == 0)
+    {
+        UE_LOG(LogTemp, Display,
+            TEXT("BoidsSettings: GPU compute grid %ux%ux%u, cell size %.1f, %u cells, %u boids."),
+            Params.GridSize,
+            Params.GridSize,
+            Params.GridSize,
+            Params.GridCellSize,
+            Params.GridCellCount,
+            Params.BoidCount);
+    }
+
     return Params;
 }
 

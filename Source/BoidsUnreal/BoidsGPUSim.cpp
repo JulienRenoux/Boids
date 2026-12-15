@@ -146,9 +146,34 @@ void FBoidsGPUSim::FState::PollGPUTimings()
             continue;
         }
 
-        const double TimeMs = End >= Begin
-            ? static_cast<double>(End - Begin) / 1000.0
-            : 0.0;
+        double TimeMs = 0.0;
+        if (End >= Begin)
+        {
+            const double QueryDelta = static_cast<double>(End - Begin);
+            const bool bIsVulkan = GDynamicRHI
+                && FCString::Stricmp(GDynamicRHI->GetName(), TEXT("Vulkan")) == 0;
+            if (bIsVulkan && End > 0)
+            {
+                // This engine's Vulkan path stores calibrated CPU-timeline ticks in
+                // the query result before RHIGetRenderQueryResult rescales it as if
+                // it were a raw GPU timestamp.
+                const double CPUCyclesPerQueryUnit =
+                    static_cast<double>(FPlatformTime::Cycles64()) / static_cast<double>(End);
+                if (CPUCyclesPerQueryUnit > 100.0)
+                {
+                    TimeMs = QueryDelta * CPUCyclesPerQueryUnit
+                        * FPlatformTime::GetSecondsPerCycle64() * 1000.0;
+                }
+                else
+                {
+                    TimeMs = QueryDelta / 1000.0;
+                }
+            }
+            else
+            {
+                TimeMs = QueryDelta / 1000.0;
+            }
+        }
         {
             FScopeLock Lock(&TimingMutex);
             LatestGPUTimeMs = TimeMs;
