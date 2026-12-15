@@ -10,6 +10,9 @@ struct FBoidGPUData
     float4 Velocity; // xyz + pad
 };
 
+#define BOIDS_THREADS_PER_GROUP 256
+groupshared FBoidGPUData TileBoids[BOIDS_THREADS_PER_GROUP];
+
 StructuredBuffer<FBoidGPUData> InBoids;
 RWStructuredBuffer<FBoidGPUData> OutBoids;
 
@@ -93,41 +96,80 @@ float3 ComputeBoundaryCorrection(float3 P)
     return float3(0.0, 0.0, 0.0);
 }
 
-[numthreads(64, 1, 1)]
+[numthreads(BOIDS_THREADS_PER_GROUP, 1, 1)]
 void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 {
     const uint Index = DispatchThreadId.x;
-    if (Index >= BoidCount)
-    {
-        return;
-    }
+    const bool bActive = Index < BoidCount;
 
-    const float3 Position = InBoids[Index].Position.xyz;
-    const float3 Velocity = InBoids[Index].Velocity.xyz;
+    float3 Position = float3(0.0, 0.0, 0.0);
+    float3 Velocity = float3(0.0, 0.0, 0.0);
+    if (bActive)
+    {
+        Position = InBoids[Index].Position.xyz;
+        Velocity = InBoids[Index].Velocity.xyz;
+    }
 
     float3 Separation = 0.0;
     float3 Alignment = 0.0;
     float3 Cohesion = 0.0;
     uint NeighbourCount = 0;
 
-    for (uint Other = 0; Other < BoidCount; ++Other)
+    const uint LocalIndex = Index % BOIDS_THREADS_PER_GROUP;
+
+    // Stage positions/velocities in shared memory once per tile, then have
+    // every thread compare against the tile. This cuts global reads by the
+    // thread-group size while preserving the exact O(N^2) force calculation.
+    for (uint TileStart = 0; TileStart < BoidCount; TileStart += BOIDS_THREADS_PER_GROUP)
     {
-        if (Other == Index)
+        const uint TileIndex = TileStart + LocalIndex;
+        if (TileIndex < BoidCount)
         {
-            continue;
+            TileBoids[LocalIndex] = InBoids[TileIndex];
+        }
+        else
+        {
+            TileBoids[LocalIndex].Position = float4(0.0, 0.0, 0.0, 0.0);
+            TileBoids[LocalIndex].Velocity = float4(0.0, 0.0, 0.0, 0.0);
         }
 
-        const float3 Delta = Position - InBoids[Other].Position.xyz;
-        const float SqrDistance = dot(Delta, Delta);
-        if (SqrDistance > SqrNeighbourDistance)
+        GroupMemoryBarrierWithGroupSync();
+
+        if (bActive)
         {
-            continue;
+            const uint Remaining = BoidCount - TileStart;
+            const uint TileCount = Remaining < BOIDS_THREADS_PER_GROUP
+                ? Remaining
+                : BOIDS_THREADS_PER_GROUP;
+
+            for (uint OtherInTile = 0; OtherInTile < TileCount; ++OtherInTile)
+            {
+                const uint Other = TileStart + OtherInTile;
+                if (Other == Index)
+                {
+                    continue;
+                }
+
+                const float3 Delta = Position - TileBoids[OtherInTile].Position.xyz;
+                const float SqrDistance = dot(Delta, Delta);
+                if (SqrDistance > SqrNeighbourDistance)
+                {
+                    continue;
+                }
+
+                Separation += Delta / (SqrDistance * 1e-4);
+                Alignment += TileBoids[OtherInTile].Velocity.xyz;
+                Cohesion += TileBoids[OtherInTile].Position.xyz;
+                ++NeighbourCount;
+            }
         }
 
-        Separation += Delta / (SqrDistance * 1e-4);
-        Alignment += InBoids[Other].Velocity.xyz;
-        Cohesion += InBoids[Other].Position.xyz;
-        ++NeighbourCount;
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (!bActive)
+    {
+        return;
     }
 
     if (NeighbourCount > 0)

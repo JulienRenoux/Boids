@@ -306,7 +306,7 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
         RDG_EVENT_NAME("BoidsSimStep"),
         ComputeShader,
         PassParameters,
-        FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 64));
+        FComputeShaderUtils::GetGroupCount(static_cast<int32>(NumBoids), 256));
 
     // Read back the new state if a slot is free. If all slots are busy we skip
     // one frame of rendering rather than stalling.
