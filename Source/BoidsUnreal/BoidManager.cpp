@@ -37,6 +37,33 @@ static TAutoConsoleVariable<int32> CVarBoidsWorkModeOverride(
     TEXT("Overrides the work mode from DA_BoidsSettings. -1 uses the asset; values match EBoidsWorkMode."),
     ECVF_Default);
 
+namespace
+{
+    bool BuildRuntimeConfig(const UBoidsSettings& Settings, FBoidsRuntimeConfig& OutConfig)
+    {
+        if(Settings.NeighbourDistanceCheck <= 0.f)
+        {
+            return false;
+        }
+
+        OutConfig = FBoidsRuntimeConfig();
+        OutConfig.VMin = Settings.VMin;
+        OutConfig.VMax = Settings.VMax;
+        OutConfig.NeighbourDistanceCheck = Settings.NeighbourDistanceCheck;
+        OutConfig.SqrNeighbourDistanceCheck = Settings.NeighbourDistanceCheck * Settings.NeighbourDistanceCheck;
+        OutConfig.WorldEdgeBuffer = Settings.WorldEdgeBuffer;
+        OutConfig.SqrWorldEdgeBuffer = Settings.WorldEdgeBuffer * Settings.WorldEdgeBuffer;
+        OutConfig.SeparationWeight = Settings.SeparationWeight;
+        OutConfig.AlignmentWeight = Settings.AlignmentWeight;
+        OutConfig.CohesionWeight = Settings.CohesionWeight;
+        OutConfig.BoidsToSpawn = Settings.BoidsToSpawn;
+        OutConfig.BoidClassToSpawn = Settings.BoidClassToSpawn;
+        OutConfig.WorkMode = Settings.WorkMode;
+        OutConfig.bShowSpatialPartition = Settings.bShowSpatialPartition;
+        return true;
+    }
+}
+
 void UBoidManager::Initialize(FSubsystemCollectionBase &Collection)
 {
     Super::Initialize(Collection);
@@ -94,7 +121,7 @@ void UBoidManager::Tick(float DeltaTime)
         const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
         const EBoidsWorkMode RequestedMode = static_cast<EBoidsWorkMode>(
             FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)));
-        if(WorkModeOverride >= 0 && RequestedMode != WorkMode)
+        if(WorkModeOverride >= 0 && RequestedMode != RuntimeConfig.WorkMode)
         {
             ApplySettings(CachedSettings);
         }
@@ -119,7 +146,7 @@ void UBoidManager::Tick(float DeltaTime)
         SET_CYCLE_COUNTER(STAT_CPUBoids, static_cast<int64>(CPUBoidsCycles));
     };
 
-    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::GPUCompute)
     {
         if(!GPUComputeSim.IsValid())
         {
@@ -134,7 +161,7 @@ void UBoidManager::Tick(float DeltaTime)
 
         // A moved/rescaled volume or a spawn-count change invalidates both the
         // state buffers and the instance transforms. Rebuild from scratch.
-        if(GPUComputeLastBoidCount != BoidsToSpawn || !GPUComputeLastBounds.Equals(CachedWorldBounds))
+        if(GPUComputeLastBoidCount != RuntimeConfig.BoidsToSpawn || !GPUComputeLastBounds.Equals(CachedWorldBounds))
         {
             StopGPUComputeSimulation();
             StartGPUComputeSimulation();
@@ -170,7 +197,7 @@ void UBoidManager::Tick(float DeltaTime)
     }
 
     SyncCPUSimulationParameters();
-    CPUSimulation.Step(WorkMode, DeltaTime);
+    CPUSimulation.Step(RuntimeConfig.WorkMode, DeltaTime);
 
     {
         SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
@@ -183,7 +210,7 @@ void UBoidManager::Tick(float DeltaTime)
 
     FinishCPUBoids();
 
-    if(bShowSpatialPartition)
+    if(RuntimeConfig.bShowSpatialPartition)
     {
         DrawGridDebug();
     }
@@ -242,7 +269,7 @@ void UBoidManager::DrawGridDebug()
         return;
     }
 
-    if(WorkMode == EBoidsWorkMode::FlatGrid || WorkMode == EBoidsWorkMode::FlatGridParallel)
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::FlatGrid || RuntimeConfig.WorkMode == EBoidsWorkMode::FlatGridParallel)
     {
         const float HalfCell = SimFlatGrid.GetCellSize() * 0.5f;
         for(int32 i = 0; i < SimFlatGrid.GetCellCount(); ++i)
@@ -257,7 +284,7 @@ void UBoidManager::DrawGridDebug()
         return;
     }
 
-    if(WorkMode != EBoidsWorkMode::SpatialParition)
+    if(RuntimeConfig.WorkMode != EBoidsWorkMode::SpatialParition)
     {
         return;
     }
@@ -265,7 +292,7 @@ void UBoidManager::DrawGridDebug()
     const FBox Bounds = CachedWorldBounds.IsValid
         ? CachedWorldBounds
         : WorldBoundaries->GetBrushComponent()->Bounds.GetBox();
-    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(NeighbourDistanceCheck));
+    const int32 CellSize = FMath::Max(1, FMath::CeilToInt32(RuntimeConfig.NeighbourDistanceCheck));
     const int32 GridSize = FMath::Max(1, FMath::CeilToInt32((2 * Bounds.GetExtent().GetMax()) / CellSize));
     if(SimSpatialPartition.Num() != GridSize * GridSize * GridSize)
     {
@@ -290,14 +317,14 @@ void UBoidManager::SyncCPUSimulationParameters()
     FBoidsCPUSimulation::FParameters Parameters;
     Parameters.WorldBounds = CachedWorldBounds;
     Parameters.WorldCenter = CachedWorldCenter;
-    Parameters.VMin = VMin;
-    Parameters.VMax = VMax;
-    Parameters.NeighbourDistanceCheck = NeighbourDistanceCheck;
-    Parameters.SqrNeighbourDistanceCheck = SqrNeighbourDistanceCheck;
-    Parameters.SqrWorldEdgeBuffer = SqrWorldEdgeBuffer;
-    Parameters.SeparationWeight = SeparationWeight;
-    Parameters.AlignmentWeight = AlignmentWeight;
-    Parameters.CohesionWeight = CohesionWeight;
+    Parameters.VMin = RuntimeConfig.VMin;
+    Parameters.VMax = RuntimeConfig.VMax;
+    Parameters.NeighbourDistanceCheck = RuntimeConfig.NeighbourDistanceCheck;
+    Parameters.SqrNeighbourDistanceCheck = RuntimeConfig.SqrNeighbourDistanceCheck;
+    Parameters.SqrWorldEdgeBuffer = RuntimeConfig.SqrWorldEdgeBuffer;
+    Parameters.SeparationWeight = RuntimeConfig.SeparationWeight;
+    Parameters.AlignmentWeight = RuntimeConfig.AlignmentWeight;
+    Parameters.CohesionWeight = RuntimeConfig.CohesionWeight;
     Parameters.bHasWorldBoundaries = WorldBoundaries != nullptr;
     if(WorldBoundaries)
     {
@@ -316,7 +343,7 @@ void UBoidManager::StartGPUComputeSimulation()
         return;
     }
 
-    if(!WorldBoundaries || BoidsToSpawn <= 0)
+    if(!WorldBoundaries || RuntimeConfig.BoidsToSpawn <= 0)
     {
         return;
     }
@@ -334,7 +361,7 @@ void UBoidManager::StartGPUComputeSimulation()
         return;
     }
 
-    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(BoidClassToSpawn.Get());
+    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(RuntimeConfig.BoidClassToSpawn.Get());
 
     if(!VisualInfo.Mesh)
     {
@@ -360,12 +387,12 @@ void UBoidManager::StartGPUComputeSimulation()
     }
 
     const FVector Center = CachedWorldBounds.GetCenter();
-    GPUComputeStates.SetNumUninitialized(BoidsToSpawn);
+    GPUComputeStates.SetNumUninitialized(RuntimeConfig.BoidsToSpawn);
 
-    for(int32 Index = 0; Index < BoidsToSpawn; ++Index)
+    for(int32 Index = 0; Index < RuntimeConfig.BoidsToSpawn; ++Index)
     {
         const FVector Position = FMath::RandPointInBox(CachedWorldBounds);
-        const FVector Velocity = FMath::VRand() * VMin;
+        const FVector Velocity = FMath::VRand() * RuntimeConfig.VMin;
 
         FBoidGPUData& State = GPUComputeStates[Index];
         State.Position = FVector4f(
@@ -382,10 +409,10 @@ void UBoidManager::StartGPUComputeSimulation()
 
     GPUComputeFrameIndex = 0;
     GPUComputeSim = MakeShared<FBoidsGPUSim>();
-    GPUComputeSim->Initialize(static_cast<uint32>(BoidsToSpawn), GPUComputeStates);
+    GPUComputeSim->Initialize(static_cast<uint32>(RuntimeConfig.BoidsToSpawn), GPUComputeStates);
     Visualizer->InitializeFromGPUStates(VisualInfo, GPUComputeStates, Center);
 
-    GPUComputeLastBoidCount = BoidsToSpawn;
+    GPUComputeLastBoidCount = RuntimeConfig.BoidsToSpawn;
     GPUComputeLastBounds = CachedWorldBounds;
 
     // Keep the world-boundary volume visible: it is useful to see the box the
@@ -400,7 +427,7 @@ void UBoidManager::StartGPUComputeSimulation()
         BoundaryMesh->SetVisibility(true, true);
     }
 
-    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: GPU compute simulation started with %d boids."), BoidsToSpawn);
+    UE_LOG(LogTemp, Display, TEXT("BoidsSettings: GPU compute simulation started with %d boids."), RuntimeConfig.BoidsToSpawn);
 }
 
 void UBoidManager::StopGPUComputeSimulation()
@@ -437,18 +464,18 @@ FBoidsSimParams UBoidManager::BuildGPUComputeParams(float DeltaTime)
         static_cast<float>(Extent.X),
         static_cast<float>(Extent.Y),
         static_cast<float>(Extent.Z));
-    Params.VMin = VMin;
-    Params.VMax = VMax;
-    Params.SqrNeighbourDistance = SqrNeighbourDistanceCheck;
-    Params.SqrEdgeBuffer = SqrWorldEdgeBuffer;
-    Params.SeparationWeight = SeparationWeight;
-    Params.AlignmentWeight = AlignmentWeight;
-    Params.CohesionWeight = CohesionWeight;
+    Params.VMin = RuntimeConfig.VMin;
+    Params.VMax = RuntimeConfig.VMax;
+    Params.SqrNeighbourDistance = RuntimeConfig.SqrNeighbourDistanceCheck;
+    Params.SqrEdgeBuffer = RuntimeConfig.SqrWorldEdgeBuffer;
+    Params.SeparationWeight = RuntimeConfig.SeparationWeight;
+    Params.AlignmentWeight = RuntimeConfig.AlignmentWeight;
+    Params.CohesionWeight = RuntimeConfig.CohesionWeight;
     Params.DeltaTime = DeltaTime;
-    Params.BoidCount = static_cast<uint32>(FMath::Max(0, BoidsToSpawn));
+    Params.BoidCount = static_cast<uint32>(FMath::Max(0, RuntimeConfig.BoidsToSpawn));
     Params.FrameIndex = GPUComputeFrameIndex++;
 
-    const FBoidsGridConfig GridConfig = FBoidsGridConfig::FromBounds(CachedWorldBounds, NeighbourDistanceCheck);
+    const FBoidsGridConfig GridConfig = FBoidsGridConfig::FromBounds(CachedWorldBounds, RuntimeConfig.NeighbourDistanceCheck);
     Params.GridMin = FVector3f(
         static_cast<float>(-Extent.X),
         static_cast<float>(-Extent.Y),
@@ -518,10 +545,10 @@ void UBoidManager::EnsureCPUBoidCount()
         return;
     }
 
-    const int32 TargetCount = FMath::Max(0, BoidsToSpawn);
-    CPUSimulation.Resize(TargetCount, CachedWorldBounds, VMin);
+    const int32 TargetCount = FMath::Max(0, RuntimeConfig.BoidsToSpawn);
+    CPUSimulation.Resize(TargetCount, CachedWorldBounds, RuntimeConfig.VMin);
 
-    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(BoidClassToSpawn.Get());
+    const FBoidVisualInfo VisualInfo = ABoidsInstancedVisualizer::ResolveVisualInfo(RuntimeConfig.BoidClassToSpawn.Get());
     if(TargetCount == 0)
     {
         if(Visualizer)
@@ -559,11 +586,11 @@ bool UBoidManager::ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCoun
     }
 
     const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
-    WorkMode = WorkModeOverride >= 0
+    RuntimeConfig.WorkMode = WorkModeOverride >= 0
         ? static_cast<EBoidsWorkMode>(FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)))
         : InMode;
-    BoidsToSpawn = InBoidCount;
-    bShowSpatialPartition = false;
+    RuntimeConfig.BoidsToSpawn = InBoidCount;
+    RuntimeConfig.bShowSpatialPartition = false;
 
     RefreshWorldBounds();
     if(!CachedWorldBounds.IsValid)
@@ -574,7 +601,7 @@ bool UBoidManager::ApplySimulationConfig(EBoidsWorkMode InMode, int32 InBoidCoun
     StopGPUComputeSimulation();
     DestroyAllCPUBoids();
 
-    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::GPUCompute)
     {
         StartGPUComputeSimulation();
     }
@@ -593,12 +620,12 @@ bool UBoidManager::IsSimulationReady() const
         return false;
     }
 
-    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::GPUCompute)
     {
-        return GPUComputeSim.IsValid() && GPUComputeStates.Num() == BoidsToSpawn && Visualizer != nullptr;
+        return GPUComputeSim.IsValid() && GPUComputeStates.Num() == RuntimeConfig.BoidsToSpawn && Visualizer != nullptr;
     }
 
-    return CPUSimulation.Num() == BoidsToSpawn && Visualizer != nullptr;
+    return CPUSimulation.Num() == RuntimeConfig.BoidsToSpawn && Visualizer != nullptr;
 }
 
 void UBoidManager::ApplySettings(UBoidsSettings* Settings)
@@ -608,18 +635,12 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
         return;
     }
 
-    if(Settings->NeighbourDistanceCheck <= 0.f)
+    FBoidsRuntimeConfig NewConfig;
+    if(!BuildRuntimeConfig(*Settings, NewConfig))
     {
-        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: NeighbourDistanceCheck must be positive; ignoring settings update."));
+        UE_LOG(LogTemp, Warning, TEXT("BoidsSettings: RuntimeConfig.NeighbourDistanceCheck must be positive; ignoring settings update."));
         return;
     }
-
-    VMin = Settings->VMin;
-    VMax = Settings->VMax;
-
-    // Squared distance is cheaper than distance
-    NeighbourDistanceCheck = Settings->NeighbourDistanceCheck;
-    SqrNeighbourDistanceCheck = Settings->NeighbourDistanceCheck * Settings->NeighbourDistanceCheck;
 
     WorldBoundaries = Settings->WorldBoundaries.LoadSynchronous();
     if(!WorldBoundaries)
@@ -628,33 +649,20 @@ void UBoidManager::ApplySettings(UBoidsSettings* Settings)
         return;
     }
 
-    WorldEdgeBuffer = Settings->WorldEdgeBuffer;
-    SqrWorldEdgeBuffer = Settings->WorldEdgeBuffer * Settings->WorldEdgeBuffer;
-
-    SeparationWeight = Settings->SeparationWeight;
-    AlignmentWeight = Settings-> AlignmentWeight;
-    CohesionWeight = Settings->CohesionWeight;
-
-    BoidsToSpawn = Settings->BoidsToSpawn;
-    BoidClassToSpawn = Settings->BoidClassToSpawn;
-
+    RuntimeConfig = NewConfig;
     RefreshWorldBounds();
-
-    WorkMode = Settings->WorkMode;
 
     const int32 WorkModeOverride = CVarBoidsWorkModeOverride.GetValueOnGameThread();
     if(WorkModeOverride >= 0)
     {
-        WorkMode = static_cast<EBoidsWorkMode>(
+        RuntimeConfig.WorkMode = static_cast<EBoidsWorkMode>(
             FMath::Clamp(WorkModeOverride, 0, static_cast<int32>(EBoidsWorkMode::GPUCompute)));
     }
 
-    bShowSpatialPartition = Settings->bShowSpatialPartition;
-
     UE_LOG(LogTemp, Display, TEXT("BoidsSettings: work mode %d (%s)"),
-        static_cast<int32>(WorkMode), WorkModeOverride >= 0 ? TEXT("override") : TEXT("asset"));
+        static_cast<int32>(RuntimeConfig.WorkMode), WorkModeOverride >= 0 ? TEXT("override") : TEXT("asset"));
 
-    if(WorkMode == EBoidsWorkMode::GPUCompute)
+    if(RuntimeConfig.WorkMode == EBoidsWorkMode::GPUCompute)
     {
         DestroyAllCPUBoids();
         StartGPUComputeSimulation();

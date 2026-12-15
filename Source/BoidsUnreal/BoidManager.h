@@ -15,6 +15,23 @@ class ABoidsInstancedVisualizer;
 class ABoidsWorld;
 class FBoidsGPUSim;
 
+struct FBoidsRuntimeConfig
+{
+    float VMin = 0.f;
+    float VMax = 0.f;
+    float NeighbourDistanceCheck = 0.f;
+    float SqrNeighbourDistanceCheck = 0.f;
+    float WorldEdgeBuffer = 0.f;
+    float SqrWorldEdgeBuffer = 0.f;
+    float SeparationWeight = 1.f;
+    float AlignmentWeight = 1.f;
+    float CohesionWeight = 1.f;
+    int32 BoidsToSpawn = 50;
+    TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
+    EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
+    bool bShowSpatialPartition = false;
+};
+
 struct FBoidsFrameStats
 {
     double CPUBoidsMs = 0.0;
@@ -69,28 +86,10 @@ class UBoidManager : public UTickableWorldSubsystem
     FBox CachedWorldBounds = FBox(ForceInit);
     FVector CachedWorldCenter = FVector::ZeroVector;
 
-    // Settings
-    float VMin = 0.f;
-    float VMax = 0.f;
-
-    float NeighbourDistanceCheck = 0.f;
-    float SqrNeighbourDistanceCheck = 0.f;
+    // Runtime configuration derived from UBoidsSettings.
+    FBoidsRuntimeConfig RuntimeConfig;
 
     TObjectPtr<ABoidsWorld> WorldBoundaries;
-
-    float WorldEdgeBuffer = 0.f;
-    float SqrWorldEdgeBuffer = 0.f;
-
-    float SeparationWeight = 1.f;
-    float AlignmentWeight = 1.f;
-    float CohesionWeight = 1.f;
-
-    int BoidsToSpawn = 50;
-    TSubclassOf<ABoid> BoidClassToSpawn = ABoid::StaticClass();
-
-    EBoidsWorkMode WorkMode = EBoidsWorkMode::Sequential;
-
-    bool bShowSpatialPartition = false;
 
     UPROPERTY(Transient)
     TObjectPtr<UBoidsSettings> CachedSettings;
