@@ -9,6 +9,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Containers/Array.h"
 #include "DrawDebugHelpers.h"
+#include "DynamicRHI.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
@@ -30,6 +31,9 @@ DECLARE_CYCLE_STAT(TEXT("FlatGridForce"), STAT_FlatGridForce, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridParallelForce"), STAT_FlatGridParallelForce, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("FlatGridIntegrate"), STAT_FlatGridIntegrate, STATGROUP_Boids);
 DECLARE_CYCLE_STAT(TEXT("GPUComputeUpdate"), STAT_GPUComputeUpdate, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("GPUComputeSim"), STAT_GPUComputeSim, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("GPUFrame"), STAT_GPUFrame, STATGROUP_Boids);
+DECLARE_CYCLE_STAT(TEXT("VisualizerUpdate"), STAT_VisualizerUpdate, STATGROUP_Boids);
 
 static TAutoConsoleVariable<int32> CVarBoidsWorkModeOverride(
     TEXT("Boids.WorkModeOverride"),
@@ -116,8 +120,18 @@ void UBoidManager::Tick(float DeltaTime)
             GPUComputeSim->EnqueueFrame(BuildGPUComputeParams(DeltaTime));
         }
 
+        double GPUTimeMs = 0.0;
+        if(GPUComputeSim->ConsumeGPUTimeMs(GPUTimeMs))
+        {
+            GPUComputeLastTimeMs = GPUTimeMs;
+        }
+        SET_CYCLE_COUNTER(STAT_GPUComputeSim,
+            static_cast<int64>((GPUComputeLastTimeMs / 1000.0) / FPlatformTime::GetSecondsPerCycle64()));
+        SET_CYCLE_COUNTER(STAT_GPUFrame, RHIGetGPUFrameCycles());
+
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
         {
+            SCOPE_CYCLE_COUNTER(STAT_VisualizerUpdate);
             UpdateGPUComputeVisualizer();
         }
 
@@ -1126,6 +1140,7 @@ void UBoidManager::StopGPUComputeSimulation()
     }
 
     GPUComputeStates.Reset();
+    GPUComputeLastTimeMs = 0.0;
     GPUComputeLastBoidCount = INDEX_NONE;
     GPUComputeLastBounds = FBox(ForceInit);
     GPUComputeFrameIndex = 0;

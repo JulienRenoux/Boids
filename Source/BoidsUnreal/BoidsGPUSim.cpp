@@ -1,17 +1,20 @@
 #include "BoidsGPUSim.h"
 
 #include "BoidsSimShaders.h"
+#include "DynamicRHI.h"
 #include "GlobalShader.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphResources.h"
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
+#include "RHIGlobals.h"
 
 struct FBoidsGPUSim::FState
 {
     static constexpr int32 NumStateBuffers = 3;
     static constexpr int32 NumReadbackBuffers = 3;
+    static constexpr int32 NumTimingSlots = 4;
 
     /** Persistent double/triple-buffered simulation state. */
     TRefCountPtr<FRDGPooledBuffer> StateBuffers[NumStateBuffers];
@@ -35,9 +38,29 @@ struct FBoidsGPUSim::FState
     TArray<FBoidGPUData> Latest;
     bool bHasNewData = false;
 
+    struct FGPUTimingSlot
+    {
+        FRHIPooledRenderQuery StartQuery;
+        FRHIPooledRenderQuery EndQuery;
+        FGraphEventRef Fence;
+        bool bPending = false;
+    };
+
+    FRenderQueryPoolRHIRef TimingQueryPool;
+    TArray<FGPUTimingSlot> TimingSlots;
+    int32 NextTimingSlot = 0;
+
+    FCriticalSection TimingMutex;
+    double LatestGPUTimeMs = 0.0;
+    bool bHasNewGPUTime = false;
+
     void CreateResources(FRHICommandListImmediate& RHICmdList, const TArray<FBoidGPUData>& InitialStates, bool bIsReset);
     void RunFrame(FRHICommandListImmediate& RHICmdList, const FBoidsSimParams& Params);
     void PollReadbacks();
+    void PollGPUTimings();
+    void ResetGPUTimings();
+    FGPUTimingSlot* GetFreeTimingSlot();
+    bool ConsumeGPUTimeMs(double& OutTimeMs);
     void ReleaseResources();
 };
 
@@ -58,6 +81,8 @@ void FBoidsGPUSim::FState::CreateResources(
     {
         Generation = 0;
     }
+
+    ResetGPUTimings();
 
     // Drop pending readbacks and previous state. RHI resources are ref-counted,
     // so copies already in flight keep their staging buffers alive.
@@ -80,6 +105,13 @@ void FBoidsGPUSim::FState::CreateResources(
         return;
     }
 
+    if (GSupportsTimestampRenderQueries)
+    {
+        TimingQueryPool = RHICreateRenderQueryPool(RQT_AbsoluteTime, NumTimingSlots * 2);
+        TimingSlots.SetNum(NumTimingSlots);
+        NextTimingSlot = 0;
+    }
+
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSimInit"));
     FRDGBufferRef InitialBuffer = CreateStructuredBuffer(
         GraphBuilder,
@@ -88,6 +120,121 @@ void FBoidsGPUSim::FState::CreateResources(
 
     GraphBuilder.QueueBufferExtraction(InitialBuffer, &StateBuffers[0]);
     GraphBuilder.Execute();
+}
+
+void FBoidsGPUSim::FState::PollGPUTimings()
+{
+    for (FGPUTimingSlot& Slot : TimingSlots)
+    {
+        if (!Slot.bPending)
+        {
+            continue;
+        }
+
+        if (Slot.Fence.IsValid() && !Slot.Fence->IsComplete())
+        {
+            continue;
+        }
+
+        uint64 Begin = 0;
+        uint64 End = 0;
+        if (!RHIGetRenderQueryResult(Slot.StartQuery.GetQuery(), Begin, /*bWait=*/false)
+            || !RHIGetRenderQueryResult(Slot.EndQuery.GetQuery(), End, /*bWait=*/false))
+        {
+            continue;
+        }
+
+        const double TimeMs = End >= Begin
+            ? static_cast<double>(End - Begin) / 1000.0
+            : 0.0;
+        {
+            FScopeLock Lock(&TimingMutex);
+            LatestGPUTimeMs = TimeMs;
+            bHasNewGPUTime = true;
+        }
+
+        Slot.bPending = false;
+        Slot.Fence = nullptr;
+    }
+}
+
+void FBoidsGPUSim::FState::ResetGPUTimings()
+{
+    for (FGPUTimingSlot& Slot : TimingSlots)
+    {
+        if (!Slot.bPending)
+        {
+            continue;
+        }
+
+        if (Slot.Fence.IsValid() && !Slot.Fence->IsComplete())
+        {
+            FRHICommandListExecutor::WaitOnRHIThreadFence(Slot.Fence);
+        }
+
+        uint64 Ignored = 0;
+        if (Slot.StartQuery.IsValid())
+        {
+            RHIGetRenderQueryResult(Slot.StartQuery.GetQuery(), Ignored, /*bWait=*/true);
+        }
+        if (Slot.EndQuery.IsValid())
+        {
+            RHIGetRenderQueryResult(Slot.EndQuery.GetQuery(), Ignored, /*bWait=*/true);
+        }
+        Slot.bPending = false;
+        Slot.Fence = nullptr;
+    }
+
+    TimingSlots.Reset();
+    TimingQueryPool = nullptr;
+    NextTimingSlot = 0;
+
+    {
+        FScopeLock Lock(&TimingMutex);
+        LatestGPUTimeMs = 0.0;
+        bHasNewGPUTime = false;
+    }
+}
+
+FBoidsGPUSim::FState::FGPUTimingSlot* FBoidsGPUSim::FState::GetFreeTimingSlot()
+{
+    if (!TimingQueryPool.IsValid() || TimingSlots.Num() == 0)
+    {
+        return nullptr;
+    }
+
+    for (int32 Offset = 0; Offset < NumTimingSlots; ++Offset)
+    {
+        const int32 Index = (NextTimingSlot + Offset) % NumTimingSlots;
+        FGPUTimingSlot& Slot = TimingSlots[Index];
+        if (Slot.bPending)
+        {
+            continue;
+        }
+
+        if (!Slot.StartQuery.IsValid())
+        {
+            Slot.StartQuery = TimingQueryPool->AllocateQuery();
+            Slot.EndQuery = TimingQueryPool->AllocateQuery();
+        }
+        NextTimingSlot = (Index + 1) % NumTimingSlots;
+        return &Slot;
+    }
+
+    return nullptr;
+}
+
+bool FBoidsGPUSim::FState::ConsumeGPUTimeMs(double& OutTimeMs)
+{
+    FScopeLock Lock(&TimingMutex);
+    if (!bHasNewGPUTime)
+    {
+        return false;
+    }
+
+    OutTimeMs = LatestGPUTimeMs;
+    bHasNewGPUTime = false;
+    return true;
 }
 
 void FBoidsGPUSim::FState::PollReadbacks()
@@ -127,6 +274,7 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
     }
 
     PollReadbacks();
+    PollGPUTimings();
 
     FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BoidsSim"));
 
@@ -189,7 +337,19 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
     }
 
     GraphBuilder.QueueBufferExtraction(OutBuffer, &StateBuffers[WriteIndex]);
-    GraphBuilder.Execute();
+
+    if (FGPUTimingSlot* TimingSlot = GetFreeTimingSlot())
+    {
+        RHICmdList.EndRenderQuery(TimingSlot->StartQuery.GetQuery());
+        GraphBuilder.Execute();
+        RHICmdList.EndRenderQuery(TimingSlot->EndQuery.GetQuery());
+        TimingSlot->Fence = RHICmdList.RHIThreadFence();
+        TimingSlot->bPending = true;
+    }
+    else
+    {
+        GraphBuilder.Execute();
+    }
 
     ReadIndex = WriteIndex;
     WriteIndex = (WriteIndex + 1) % NumStateBuffers;
@@ -197,6 +357,7 @@ void FBoidsGPUSim::FState::RunFrame(FRHICommandListImmediate& RHICmdList, const 
 
 void FBoidsGPUSim::FState::ReleaseResources()
 {
+    ResetGPUTimings();
     Readbacks.Reset();
 
     for (TRefCountPtr<FRDGPooledBuffer>& Buffer : StateBuffers)
@@ -271,6 +432,16 @@ void FBoidsGPUSim::EnqueueFrame(const FBoidsSimParams& Params)
         {
             StateCapture->RunFrame(RHICmdList, Params);
         });
+}
+
+bool FBoidsGPUSim::ConsumeGPUTimeMs(double& OutTimeMs)
+{
+    if (!State.IsValid())
+    {
+        return false;
+    }
+
+    return State->ConsumeGPUTimeMs(OutTimeMs);
 }
 
 bool FBoidsGPUSim::ConsumeReadback(TArray<FBoidGPUData>& OutStates)

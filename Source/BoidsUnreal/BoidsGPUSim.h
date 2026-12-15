@@ -31,6 +31,9 @@ public:
     /** Non-blocking: moves the latest completed readback into OutStates. */
     bool ConsumeReadback(TArray<FBoidGPUData>& OutStates);
 
+    /** Non-blocking: returns true when a new GPU timing sample is available. */
+    bool ConsumeGPUTimeMs(double& OutTimeMs);
+
     /** Queues render-thread resource release. Safe to call more than once. */
     void Release();
 

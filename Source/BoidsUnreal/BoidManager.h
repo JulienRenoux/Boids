@@ -110,6 +110,7 @@ class UBoidManager : public UTickableWorldSubsystem
 
     FVector GPUComputeMeshScale = FVector::OneVector;
     FQuat GPUComputeMeshOrientation = FQuat::Identity;
+    double GPUComputeLastTimeMs = 0.0;
     int32 GPUComputeLastBoidCount = INDEX_NONE;
     FBox GPUComputeLastBounds = FBox(ForceInit);
     uint32 GPUComputeFrameIndex = 0;
