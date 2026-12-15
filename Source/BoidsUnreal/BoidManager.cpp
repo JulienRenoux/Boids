@@ -95,6 +95,8 @@ void UBoidManager::Tick(float DeltaTime)
 
     RefreshWorldBounds();
 
+    SET_CYCLE_COUNTER(STAT_GPUFrame, RHIGetGPUFrameCycles());
+
     if(WorkMode == EBoidsWorkMode::GPUCompute)
     {
         if(!GPUComputeSim.IsValid())
@@ -128,7 +130,6 @@ void UBoidManager::Tick(float DeltaTime)
         }
         SET_CYCLE_COUNTER(STAT_GPUComputeSim,
             static_cast<int64>((GPUComputeLastTimeMs / 1000.0) / FPlatformTime::GetSecondsPerCycle64()));
-        SET_CYCLE_COUNTER(STAT_GPUFrame, RHIGetGPUFrameCycles());
 
         if(GPUComputeSim->ConsumeReadback(GPUComputeStates))
         {
