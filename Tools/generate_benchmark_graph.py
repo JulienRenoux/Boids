@@ -255,7 +255,7 @@ def make_graph(rows, output_png_path):
         dict(box=(margin + box_w + gap, row1_top, margin + box_w * 2 + gap, row1_top + box_h), title="GPUTotal (ms, linear)", field="GPUTotalMs", modes=None),
         dict(box=(margin, row2_top, margin + box_w, row2_top + box_h), title="GPUBoid (ms, linear, GPU only)", field="GPUBoidMs", modes=["GPUCompute"]),
         dict(box=(margin + box_w + gap, row2_top, margin + box_w * 2 + gap, row2_top + box_h), title="FPS (log)", field="FPS", modes=None, log_y=True, log_y_bounds=(5.0, 100.0)),
-        dict(box=(margin, row3_top, width - margin, row3_top + box_h), title="FPS 50k-100k (linear, zoom)", field="FPS", modes=None, min_boids=50000, x_min=45000.0, y_max=20.0),
+        dict(box=(margin, row3_top, width - margin, row3_top + box_h), title="FPS 50k-100k (log, zoom)", field="FPS", modes=None, min_boids=50000, x_min=45000.0, log_y=True, log_y_bounds=(5.0, 20.0)),
     ]
     for panel in boxes:
         xvals, yvals = series_for(panel["field"], panel.get("modes"), panel.get("min_boids"))
